@@ -48,6 +48,10 @@ class FetchError(RuntimeError):
     """A source could not be fetched or did not match the manifest."""
 
 
+class Unavailable(FetchError):
+    """A transport error. A checksum mismatch must never trigger a retry."""
+
+
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -76,6 +80,10 @@ def load_manifest(path: Path = MANIFEST) -> dict:
                 raise FetchError(f"{path}: corpus {corpus.get('name')!r} lacks {key}")
         if not isinstance(corpus["files"], list) or not corpus["files"]:
             raise FetchError(f"{path}: corpus {corpus['name']!r} lists no files")
+        if "mirror" in corpus:
+            mirror = corpus["mirror"]
+            if not isinstance(mirror, dict) or not {"url", "archive_bytes", "archive_sha256", "member_prefix"} <= mirror.keys():
+                raise FetchError(f"{path}: invalid mirror for {corpus['name']}")
         for item in corpus["files"]:
             for key in ("name", "bytes", "sha256"):
                 if key not in item:
@@ -85,13 +93,12 @@ def load_manifest(path: Path = MANIFEST) -> dict:
 
 def download(url: str, expected_sha256: str, expected_bytes: int) -> bytes:
     try:
-        # Identify the benchmark fetcher. Canterbury refuses the default
-        # Python-urllib agent. Keep both archive and member hashes pinned.
+        # Identify the benchmark fetcher to the corpus hosts.
         request = urllib.request.Request(url, headers={"User-Agent": "cadapt-corpus/1.0 (+https://github.com/pedroanisio/xadapt-c)"})
         with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
             data = response.read()
     except (urllib.error.URLError, OSError) as error:
-        raise FetchError(f"{url}: {error}") from error
+        raise Unavailable(f"{url}: {error}") from error
     if len(data) != expected_bytes or sha256_bytes(data) != expected_sha256:
         raise FetchError(f"{url}: {len(data):,} bytes, sha256 {sha256_bytes(data)}; the manifest pins "
                          f"{expected_bytes:,} bytes, {expected_sha256}")
@@ -121,8 +128,23 @@ def fetch(corpus: dict, destination: Path) -> list[str]:
     lines = []
     target = destination / corpus["name"]
     target.mkdir(parents=True, exist_ok=True)
-    data = download(corpus["url"], corpus["archive_sha256"], int(corpus["archive_bytes"]))
-    files = unpack(corpus["url"].rsplit("/", 1)[-1], data)
+    try:
+        data = download(corpus["url"], corpus["archive_sha256"], int(corpus["archive_bytes"]))
+    except Unavailable as error:
+        if "mirror" not in corpus:
+            raise
+        mirror = corpus["mirror"]
+        print(f"{error}. Trying pinned mirror {mirror['url']}", file=sys.stderr)
+        data = download(mirror["url"], mirror["archive_sha256"], int(mirror["archive_bytes"]))
+        # The mirror includes several collections. Read only this corpus.
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            files = {}
+            for item in corpus["files"]:
+                member = mirror["member_prefix"] + item["name"]
+                if member in archive.namelist():
+                    files[item["name"]] = archive.read(member)
+    else:
+        files = unpack(corpus["url"].rsplit("/", 1)[-1], data)
     for item in corpus["files"]:
         content = files.get(item["name"])
         if content is None:
