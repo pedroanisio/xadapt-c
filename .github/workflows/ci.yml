@@ -34,7 +34,7 @@ jobs:
         include:
           - { os: ubuntu-24.04, cc: gcc }
           - { os: ubuntu-24.04, cc: clang }
-          - { os: macos-14, cc: clang }
+          - { os: macos-15, cc: clang }
     steps:
       - uses: actions/checkout@v4
       - name: classified release inputs
@@ -172,7 +172,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-14]
+        os: [ubuntu-24.04, macos-15]
     steps:
       - uses: actions/checkout@v4
       - run: tools/test_install.sh
