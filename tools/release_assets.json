@@ -88,6 +88,9 @@
     "adpat/c/adapt_model_state.h": {
       "classification": "production"
     },
+    "adpat/c/adapt_split.h": {
+      "classification": "production"
+    },
     "adpat/c/adapt_states.h": {
       "classification": "production"
     },
@@ -396,6 +399,16 @@
       "classification": "production",
       "content": "fixture",
       "sha256": "e20f248e7946ab778d87c7e062175e050e2a8a490bc564a3a31b954bda93cd7b"
+    },
+    "adpat/c/tests/vectors/split.adpt": {
+      "classification": "production",
+      "content": "fixture",
+      "sha256": "6314c665df22d3094549a49c2216ccbbf084447592f04ec7ae31d45e14bc198b"
+    },
+    "adpat/c/tests/vectors/split.bin": {
+      "classification": "production",
+      "content": "fixture",
+      "sha256": "51a00bd6c8f92da093d88f034533a12bf25039ae624bf025266947ef61dea6da"
     },
     "adpat/c/tests/vectors/text-adaptive-rates.adpt": {
       "classification": "production",

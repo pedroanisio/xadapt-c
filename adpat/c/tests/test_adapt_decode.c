@@ -165,7 +165,8 @@ static void test_version_table(void) {
         ADAPT_MAX_KEYS_BINARY_VERSION, ADAPT_MAX_KEYS_METADATA_VERSION, ADAPT_MAX_KEYS_BINARY_METADATA_VERSION,
         ADAPT_NORMAL_KEYS_VERSION, ADAPT_NORMAL_KEYS_METADATA_VERSION, ADAPT_MAX_PRECISE_VERSION,
         ADAPT_MAX_PRECISE_KEYS_VERSION, ADAPT_MAX_PRECISE_KEYS_BINARY_VERSION, ADAPT_MAX_PRECISE_METADATA_VERSION,
-        ADAPT_MAX_PRECISE_KEYS_METADATA_VERSION, ADAPT_MAX_PRECISE_KEYS_BINARY_METADATA_VERSION};
+        ADAPT_MAX_PRECISE_KEYS_METADATA_VERSION, ADAPT_MAX_PRECISE_KEYS_BINARY_METADATA_VERSION,
+        ADAPT_SPLIT_VERSION, ADAPT_SPLIT_METADATA_VERSION};
     size_t i, j;
     uint8_t last = 0;
     for (i = 0; i < sizeof(declared); i++) {
@@ -272,7 +273,7 @@ static void test_keys_versions(void) {
 /* The precise coder's versions: 86, 87 and 88 the models of 72, 80 and
  * 81 whose blocks may be coded by sixteen-bit probabilities, 89 to 91 the
  * same with metadata, each with version 72's sizing byte (the second max
- * model's bit required); 92 is no version; as sizes the coder goes only
+ * model's bit required); 94 is no version; as sizes the coder goes only
  * with the second max model, never with an experimental predictor or the
  * BMP transform; no earlier version names it. */
 static void test_precise_versions(void) {
@@ -305,14 +306,14 @@ static void test_precise_versions(void) {
     file[8] = 0;
     CHECK_STATUS(adapt_read_header(file, sizeof(file), &sizes, &error), ADAPT_ERROR_BAD_HEADER);
     file[8] = ADAPT_SIZING_MODEL2;
-    file[4] = (uint8_t)(ADAPT_MAX_PRECISE_KEYS_BINARY_METADATA_VERSION + 1);
+    file[4] = (uint8_t)(ADAPT_SPLIT_METADATA_VERSION + 1);
     CHECK_STATUS(adapt_read_header(file, sizeof(file), &sizes, &error), ADAPT_ERROR_UNSUPPORTED_VERSION);
     /* the versions before it keep the twelve-bit coder */
     file[4] = ADAPT_MAX_PRESSURE_VERSION;
     CHECK_STATUS(adapt_read_header(file, sizeof(file), &sizes, &error), ADAPT_OK);
     CHECK(sizes.precise == 0 && adapt_sizes_valid(sizes));
     for (i = 0; i < ADAPT_VERSION_COUNT; i++) {
-        CHECK(ADAPT_VERSIONS[i].precise == (ADAPT_VERSIONS[i].stream >= ADAPT_MAX_PRECISE_VERSION));
+        CHECK(ADAPT_VERSIONS[i].precise == (ADAPT_VERSIONS[i].stream >= ADAPT_MAX_PRECISE_VERSION && ADAPT_VERSIONS[i].stream <= ADAPT_MAX_PRECISE_KEYS_BINARY_VERSION));
     }
     /* as sizes: only with the second max model */
     file[4] = ADAPT_MAX_PRECISE_VERSION;
@@ -480,6 +481,7 @@ static const published_version PUBLISHED[] = {
     {86, "hello-max4.adpt", "hello.bin", 1},
     {87, "text-max4.adpt", "text.bin", 1},
     {88, "abc-max4.adpt", "abc.bin", 1},
+    {92, "split.adpt", "split.bin", 1},
 };
 static const uint8_t NEVER_WRITTEN[] = {65, 70};
 
@@ -1003,9 +1005,9 @@ static void test_framing(void) {
     CHECK_STATUS(decode_bytes(file, sizeof(EMPTY_FILE), limits, &error), ADAPT_ERROR_UNSUPPORTED_VERSION);
     CHECK(error.detail == 4);
     /* past the precise coder's last version nothing is named */
-    file[4] = ADAPT_MAX_PRECISE_KEYS_BINARY_METADATA_VERSION + 1;
+    file[4] = ADAPT_SPLIT_METADATA_VERSION + 1;
     CHECK_STATUS(decode_bytes(file, sizeof(EMPTY_FILE), limits, &error), ADAPT_ERROR_UNSUPPORTED_VERSION);
-    CHECK(error.detail == ADAPT_MAX_PRECISE_KEYS_BINARY_METADATA_VERSION + 1);
+    CHECK(error.detail == ADAPT_SPLIT_METADATA_VERSION + 1);
     /* the text versions front the five models in order, and their
      * metadata variants five higher carry a record; nothing else does */
     {

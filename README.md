@@ -105,7 +105,7 @@ including holes and hard-link aliases. See [SECURITY.md](SECURITY.md).
 ```
 cadapt encode <input> [-o <output>] [--force] [--verify | --no-verify] [--explain] [--fast | --mid | --max] [-0 .. -11]
               [--threads <n>] [--segment-bytes <bytes>]
-              [--adaptive rates|sparse|retained|auto] [--transform bmp|text|none] [--allocation auto|window|context]
+              [--adaptive rates|sparse|retained|auto] [--transform bmp|text|split|none] [--allocation auto|window|context]
               [--contexts auto|lean]
 cadapt decode <input> [-o <output>] [--force] [--max-output <bytes>] [--max-memory <bytes>] [--threads <n>]
 cadapt info   <file>
@@ -119,6 +119,7 @@ cadapt --version
 | `--threads n`, `--segment-bytes bytes` | Encode independent segments when n is at least two; the default segment is 16 MiB. Segment sizes must be whole codec blocks. Worker count is limited by memory and available CPUs. The first block's independent model trials also run concurrently, within the workers' memory. Segmentation changes compression; identical requested settings produce identical bytes regardless of worker scheduling. |
 | `--adaptive rates`, `sparse`, `retained` | Select an experimental causal predictor with normal or max. |
 | `--adaptive auto` | Encode a finite set of candidates and keep the smallest complete container. Up to eight trials use temporary disk for the input and two containers. |
+| `--transform split` | Use the mid profile with block-local separation of dense SHA-256 or lowercase hexadecimal fields. Try `cadapt encode RECORD -3 --transform split`. Requires a decoder with version 92/93 support. |
 | `--transform bmp`, `text`, `none` | Select a reversible transform or disable automatic transforms. BMP requires eligible 24-bit input. Text builds its dictionary from the input itself. |
 | `--allocation auto`, `window`, `context` | Choose automatic sizing, window-first sizing or context-first sizing. |
 | `--contexts auto`, `lean` | Select contexts from the first block or force the lean set. Not supported with fast or mid. |
@@ -154,10 +155,16 @@ with `adapt_free()` and check `adapt_status` before using a result.
 
 ## Format
 
-Supported container versions: **19–54, 56–58, 61–72, 75–91**.
+Supported container versions: **19–54, 56–58, 61–72, 75–93**.
 Archive versions **1–4** are readable; the CLI writes archive version **4**.
 The exact wire layouts and model policies are defined by `ADAPT_VERSIONS` and
 the accompanying declarations in [adapt.h](adpat/c/adapt.h).
+
+The optional split transform uses version 92 (93 with file metadata).
+Its [block layout and selection rules](docs/ADAPTIVE.md#split-blocks)
+are independent of the older formats. Only request it when the reader
+supports the new versions. For SDK streams set `split = 1` on the result
+of `adapt_sizes_mid()`.
 
 Max-profile files written by this release carry versions 86–91, whose blocks
 are coded with 12-bit or 16-bit probabilities, whichever is shorter; cadapt

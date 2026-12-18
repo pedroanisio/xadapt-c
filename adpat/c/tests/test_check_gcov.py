@@ -23,7 +23,7 @@ SPEC.loader.exec_module(check_gcov)
 
 MODEL_SECTIONS = (
     "adapt_constants.h", "adapt_states.h", "adapt_coder.h", "adapt_tables.h", "adapt_model_state.h",
-    "adapt_model_byte.h", "adapt_model_bit.h", "adapt_model_new.h", "adapt_blocks.h", "adapt_crc32.h",
+    "adapt_model_byte.h", "adapt_model_bit.h", "adapt_model_new.h", "adapt_blocks.h", "adapt_crc32.h", "adapt_split.h",
 )
 
 

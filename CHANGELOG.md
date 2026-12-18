@@ -5,6 +5,18 @@ migration instructions are in the [release notes](docs/release-notes/0.12.0.md).
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-12-18
+
+Development build. The decoder supports container versions 19 to 93,
+excluding 55, 59, 60, 73 and 74. Rebuild C callers with the new header
+for the appended `adapt_sizes.split` field.
+
+- Add opt-in `--transform split` for digest-heavy data (versions 92 and
+  93). The earlier profiles retain their existing formats.
+- Remove unused mixer and calibration tables from mid and fast.
+- Count trial output without allocating a buffer for each candidate and
+  stop losing arithmetic trials early.
+
 ## [0.13.0] — 2026-11-18
 
 The decoder supports container versions 19 to 91, excluding 55, 59, 60, 73

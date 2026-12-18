@@ -139,6 +139,7 @@ adapt_status adapt_read_header(const uint8_t *header, size_t len, adapt_sizes *s
     s.fast = stream->profile == ADAPT_PROFILE_FAST;
     s.max = stream->profile == ADAPT_PROFILE_MAX;
     s.mid = stream->mid;
+    s.split = version == ADAPT_SPLIT_VERSION;
     s.text = stream->text ? ADAPT_TEXT_ON : 0;
     s.keys = stream->keys;
     s.precise = stream->precise;

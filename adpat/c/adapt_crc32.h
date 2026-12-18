@@ -68,6 +68,8 @@ static inline uint64_t le64(const uint8_t *p) {
     return (uint64_t)le32(p) | (uint64_t)le32(p + 4) << 32;
 }
 
+#include "adapt_split.h"
+
 static inline int sizes_valid(adapt_sizes s) {
     return s.table_log >= TABLE_LOG_MIN && s.table_log <= TABLE_LOG_MAX && s.match_log >= MATCH_LOG_MIN &&
            s.match_log <= MATCH_LOG_MAX && s.window_log >= WINDOW_LOG_MIN && s.window_log <= WINDOW_LOG_MAX &&
@@ -85,6 +87,7 @@ static inline int sizes_valid(adapt_sizes s) {
            s.model2 <= 1 && (!s.model2 || s.max) &&
            s.precise <= 1 && (!s.precise || (s.model2 && !s.adaptive && !s.bmp)) &&
            s.mid <= 1 && (!s.mid || (!s.fast && !s.max && !s.adaptive && !s.bmp && s.set_code == 0)) &&
+           s.split <= 1 && (!s.split || (s.mid && !s.x86 && s.text != ADAPT_TEXT_ON && s.contexts == ADAPT_CONTEXTS_AUTO)) &&
            s.keys <= ADAPT_KEYS_BINARY &&
            (s.keys == ADAPT_KEYS_CLASSIC || (s.max ? s.model2 != 0 : !s.fast && !s.mid && !s.adaptive && !s.bmp));
 }
@@ -109,6 +112,7 @@ static inline adapt_status parse_block_header(const uint8_t *header, uint8_t *me
         return fail(error, ADAPT_ERROR_BAD_BLOCK, 0, 0);
     }
     switch (m) {
+        case METHOD_SPLIT:
         case METHOD_MODELED:
         case METHOD_MODELED_PRECISE:
             if (!(p >= 4 && p < r)) {
@@ -351,7 +355,7 @@ static inline adapt_status counter_end(const segment_counter *c, adapt_error *er
 /* Whether a method byte is a block's — stored, modeled, or modeled under
  * the precise coder — rather than a marker's. */
 static inline int method_is_block(uint8_t method) {
-    return method <= METHOD_STORED_SKIPPED || method == METHOD_MODELED_PRECISE;
+    return method <= METHOD_STORED_SKIPPED || method == METHOD_MODELED_PRECISE || method == METHOD_SPLIT;
 }
 
 typedef struct block_decoder {
@@ -363,6 +367,10 @@ typedef struct block_decoder {
 static inline adapt_status decode_block(block_decoder *d, uint8_t method, size_t raw, const uint8_t *payload, size_t payload_len,
                                  uint8_t *out, adapt_error *error) {
     switch (method) {
+        case METHOD_SPLIT:
+            if (!d->m->split) return fail(error, ADAPT_ERROR_BAD_METHOD, method, 0);
+            if (!split_decode(d->m, raw, payload, payload_len, out)) return fail(error, ADAPT_ERROR_BAD_BLOCK, 0, 0);
+            break;
         case METHOD_MODELED_PRECISE:
             /* only a version of the precise coder carries it */
             if (!d->m->precise) {

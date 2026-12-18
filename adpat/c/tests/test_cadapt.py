@@ -135,6 +135,82 @@ class CodecTest(unittest.TestCase):
             self.assertIn(fragment, run.stderr)
 
 
+class SplitTest(CodecTest):
+    def test_split_vectors_and_compatibility(self):
+        raw = (VECTORS / "split.bin").read_bytes()
+        packed = (VECTORS / "split.adpt").read_bytes()
+        self.assertEqual(packed[4], 92)
+        self.assertEqual(packed[8], 7)
+        self.assertEqual(self.run_codec("encode", "-", "-3", "--transform", "split", data=raw).stdout, packed)
+        self.assertEqual(self.run_codec("decode", "-", data=packed).stdout, raw)
+        self.source.write_bytes(raw)
+        named = self.root / "named.adpt"
+        result = self.run_codec("encode", self.source, "-o", named, "--verify", "-3", "--transform", "split")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(named.read_bytes()[4], 93)
+        self.assertIn(b"split transform", self.run_codec("info", named).stdout)
+        self.assertEqual(self.run_codec("decode", named, "-o", "-").stdout, raw)
+        for args in (("--max",), ("--fast",), ("--adaptive", "auto"), ("--contexts", "lean")):
+            self.assert_usage_error(self.run_codec("encode", "-", "--transform", "split", *args, data=raw))
+        for cap in ("--max-memory", "--max-output"):
+            self.assert_failure(self.run_codec("decode", "-", cap, "1", data=packed))
+
+    def test_split_cross_block_and_fallback(self):
+        field = (VECTORS / "split.bin").read_bytes()
+        # One split block with repeats, literal NULs, a noncanonical
+        # sextet and a long hex run, followed by an ordinary block.
+        mixed = field + b"sha256=" + b"B" * 43 + b"," + b"a" * 97
+        raw = (mixed * 120)[:262144] + b"ordinary data" * 80
+        for args in ((), ("--threads", "2", "--segment-bytes", "262144")):
+            result = self.run_codec("encode", "-", "--verify", "--transform", "split", *args, data=raw)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.run_codec("decode", "-", data=result.stdout).stdout, raw)
+        for data in (b"", b"0" * 4096, b"sha256=" + b"A" * 43, b"00000000000000000000000000000000," * 128):
+            encoded = self.run_codec("encode", "-", "--transform", "split", data=data)
+            self.assertEqual(encoded.returncode, 0, encoded.stderr)
+            self.assertNotEqual(encoded.stdout[8], 7)
+            self.assertEqual(self.run_codec("decode", "-", data=encoded.stdout).stdout, data)
+
+    def test_split_restarts_references_at_each_block(self):
+        # Repeating the entire block forces identical dictionary slots.
+        # A stale offset in the next block would reference unwritten bytes.
+        rng = random.Random(701)
+        rows = [rng.randbytes(32).hex().encode() + b"," for _ in range(4050)]
+        block = b"".join(rows)[:262144]
+        raw = block * 2 + b"ordinary data" * 80
+        packed = self.run_codec("encode", "-", "-3", "--transform", "split", data=raw)
+        self.assertEqual(packed.returncode, 0, packed.stderr)
+        pos = 8
+        for _ in range(2):
+            method, size, payload = struct.unpack_from("<BII", packed.stdout, pos)
+            self.assertEqual((method, size), (7, len(block)))
+            pos += 9 + payload
+        self.assertNotEqual(packed.stdout[pos], 7)
+        decoded = self.run_codec("decode", "-", data=packed.stdout)
+        self.assertEqual(decoded.returncode, 0, decoded.stderr)
+        self.assertEqual(decoded.stdout, raw)
+
+    def test_split_malformed(self):
+        packed = (VECTORS / "split.adpt").read_bytes()
+        for offset, change in ((4, 92 ^ 76), (17, 1), (20, 128), (24, 128), (25, 1), (-1, 1)):
+            bad = bytearray(packed)
+            bad[offset] ^= change
+            self.assert_failure(self.run_codec("decode", "-", data=bad))
+        for end in (17, 25, len(packed) - 14):
+            self.assert_failure(self.run_codec("decode", "-", data=packed[:end]))
+        # Literal structure, one hex digest and a backward reference.
+        side = bytes(range(16))
+        raw = side.hex().encode() * 2
+        def block(lane):
+            body = struct.pack("<II", len(side), len(lane)) + side + lane
+            return (packed[:8] + struct.pack("<BII", 7, len(raw), len(body)) + body
+                    + struct.pack("<BQI", 3, len(raw), zlib.crc32(raw)))
+        good = b"\0\x02\0\x06\0\0"
+        self.assertEqual(self.run_codec("decode", "-", data=block(good)).stdout, raw)
+        for lane in (good[:-1], good[:-1] + b"\x01", good + b"!", b"\0\x06\0\0", b"\0\xff", b"\0\x03"):
+            self.assert_failure(self.run_codec("decode", "-", data=block(lane)))
+
+
 class AllocationTest(CodecTest):
     def test_explicit_text_composes_with_fractional_context_allocation(self):
         # A pipe at this tier gets a fractional table (the tier follows the

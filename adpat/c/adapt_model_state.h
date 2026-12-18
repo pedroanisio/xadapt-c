@@ -104,6 +104,7 @@ typedef struct model {
     int slots_on, extra_on;
     /* the mid profile: the normal path with its first arbiter alone */
     int mid;
+    int split;
     /* the arbiters' key policy (adapt_sizes.keys): under ADAPT_KEYS_TEXT
      * and ADAPT_KEYS_BINARY the third and fourth arbiters' rows are set
      * per byte (keys_row3, keys_row4, see keys_rows) and the second's set

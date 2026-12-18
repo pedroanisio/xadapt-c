@@ -223,6 +223,7 @@ static const char *const CONTEXT_NAMES[HASHED] = {"o1",    "o2",     "o3",      
  * block under the twelve-bit coder. Only a version of the precise coder
  * carries it. */
 #define METHOD_MODELED_PRECISE 6
+#define METHOD_SPLIT 7
 #define TRAILER_PAYLOAD 12
 /* Slots of the encoder's per-block repeat scan; counted in the workspace
  * bound the two sides share. */
@@ -249,6 +250,7 @@ static inline uint8_t encode_header_version(adapt_sizes sizes) {
                : sizes.keys == ADAPT_KEYS_BINARY ? ADAPT_MAX_KEYS_BINARY_VERSION
                                                  : ADAPT_MAX_PRESSURE_VERSION;
     }
+    if (sizes.split) return ADAPT_SPLIT_VERSION;
     if (sizes.mid) {
         return sizes.text == ADAPT_TEXT_ON ? ADAPT_TEXT_MID_VERSION : ADAPT_MID_VERSION;
     }

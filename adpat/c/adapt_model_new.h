@@ -92,6 +92,7 @@ static inline model *model_new_policy(adapt_sizes sizes, int legacy_model2) {
     m->class_bits = 3 * CLASS_WIDTHS[sizes.class_code];
     m->fast = sizes.fast != 0;
     m->mid = sizes.mid != 0;
+    m->split = sizes.split != 0;
     m->keys = sizes.keys;
     m->max = sizes.max != 0;
     m->compact = sizes.compact != 0;

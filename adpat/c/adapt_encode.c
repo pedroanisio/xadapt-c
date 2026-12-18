@@ -97,6 +97,7 @@ adapt_sizes adapt_sizes_max(adapt_sizes sizes) {
     sizes.max = 1;
     sizes.fast = 0;
     sizes.mid = 0;
+    sizes.split = 0;
     sizes.keys = ADAPT_KEYS_CLASSIC;
     sizes.adaptive = 0;
     sizes.bmp = 0;
@@ -106,6 +107,7 @@ adapt_sizes adapt_sizes_max(adapt_sizes sizes) {
 
 adapt_sizes adapt_sizes_mid(adapt_sizes sizes) {
     sizes.mid = 1;
+    sizes.split = 0;
     sizes.fast = 0;
     sizes.max = 0;
     sizes.keys = ADAPT_KEYS_CLASSIC;
@@ -126,6 +128,7 @@ adapt_sizes adapt_sizes_mid(adapt_sizes sizes) {
 adapt_sizes adapt_sizes_fast(adapt_sizes sizes) {
     sizes.fast = 1;
     sizes.mid = 0;
+    sizes.split = 0;
     sizes.keys = ADAPT_KEYS_CLASSIC;
     sizes.max = 0;
     sizes.compact = 0;
@@ -762,6 +765,62 @@ static size_t code_block(model *m, const uint8_t *block, size_t n, uint8_t *code
     return ok ? payload : 0;
 }
 
+/* Reuse the repeat scan for the structure and a direct-mapped dictionary.
+ * A collision can cost a reference, never change the reconstructed bytes.
+ * No model update until the layout fits inside the original block. */
+static size_t split_encode(model *m, const uint8_t *block, size_t n, uint32_t *scan, uint8_t *payload) {
+    enum { SPLIT_SLOTS = 4096 };
+    uint8_t *structure = (uint8_t *)(scan + SPLIT_SLOTS), *side = payload + SPLIT_HEADER;
+    const size_t cap = (SCAN_SLOTS - SPLIT_SLOTS) * sizeof(*scan);
+    size_t i = 0, len = 0, used = 0, fields = 0, coded;
+    int precise;
+    if (n < 512) return 0;
+    memset(scan, 0, SPLIT_SLOTS * sizeof(*scan));
+    while (i < n) {
+        uint8_t value[32];
+        unsigned kind = 0;
+        size_t width = 0;
+        if (len + 4 > cap) return 0;
+        if (block[i] == 's' || (split_hex(block[i]) >= 0 && (!i || split_hex(block[i - 1]) < 0)))
+            width = split_field(block + i, n - i, value, &kind);
+        if (!width) {
+            if (!block[i]) structure[len++] = 0;
+            structure[len++] = block[i++];
+        } else {
+            size_t bytes = kind == SPLIT_HEX16 ? 16 : 32;
+            unsigned slot = (le32(value) * 2654435761u) >> 20;
+            size_t prev = scan[slot];
+            structure[len++] = 0;
+            if (prev && prev - 1 <= used && bytes <= used - (prev - 1) && !memcmp(side + prev - 1, value, bytes)) {
+                unsigned index = (unsigned)(prev - 1) / 16;
+                structure[len++] = (uint8_t)(kind | SPLIT_REF);
+                structure[len++] = (uint8_t)index;
+                structure[len++] = (uint8_t)(index >> 8);
+            } else {
+                if (SPLIT_HEADER + used + bytes >= n) return 0;
+                scan[slot] = (uint32_t)used + 1;
+                structure[len++] = (uint8_t)kind;
+                memcpy(side + used, value, bytes);
+                used += bytes;
+            }
+            fields++;
+            i += width;
+        }
+    }
+    /* Reject sparse fields and predictable identifiers. Require the
+     * literal layout to beat raw before training, even if coding loses. */
+    if (fields < 8 || used < n / 12 || used < 256 || SPLIT_HEADER + used + len >= n ||
+        entropy_256(side, used) < 7 * 256) return 0;
+    bmp_store32(payload, (uint32_t)used);
+    bmp_store32(payload + 4, (uint32_t)len);
+    coded = code_block(m, structure, len, side + used, len, NULL, 0, &precise);
+    if (!coded) {
+        memcpy(side + used, structure, len);
+        coded = len;
+    }
+    return SPLIT_HEADER + used + coded;
+}
+
 /* Code one block of `n` bytes that begins `position` bytes into the
  * input, under m, into `framed`: the transform the file has, in place;
  * then stored and skipped when the block is incompressible and repeats
@@ -777,7 +836,9 @@ static size_t frame_block(model *m, adapt_sizes sizes, uint8_t *block, size_t n,
     } else if (sizes.x86) {
         x86_forward(block, n);
     }
-    if (entropy_256(block, n) >= SKIP_ENTROPY_256 && !model_has_repeat(m, block, n, scan)) {
+    if (sizes.split && (payload_len = split_encode(m, block, n, scan, framed + ADAPT_BLOCK_HEADER_BYTES)) != 0) {
+        method = METHOD_SPLIT;
+    } else if (entropy_256(block, n) >= SKIP_ENTROPY_256 && !model_has_repeat(m, block, n, scan)) {
         skip_bytes(m, block, n);
         memcpy(framed + ADAPT_BLOCK_HEADER_BYTES, block, n);
         payload_len = n;
@@ -2180,7 +2241,7 @@ static adapt_status encode_blocks(adapt_read_fn read, void *read_context, adapt_
      * From here on the coder reads the transform, its first block first,
      * and chooses its model from that. */
     if (sizes.text == ADAPT_TEXT_ON ||
-        (sizes.text == ADAPT_TEXT_AUTO && !sizes.adaptive && !sizes.bmp && text_detect(block, n))) {
+        (sizes.text == ADAPT_TEXT_AUTO && !sizes.split && !sizes.adaptive && !sizes.bmp && text_detect(block, n))) {
         sizes.text = ADAPT_TEXT_ON;
         /* the max profile is written sized under the transform, its
          * arbiters starting at 1/32 (ADAPT_SIZING_LOW_START) */
@@ -2208,7 +2269,9 @@ static adapt_status encode_blocks(adapt_read_fn read, void *read_context, adapt_
     sizes.keys = ADAPT_KEYS_CLASSIC;
     trials = 0;
     trial_bytes = 0;
-    if (n == 0 || (entropy_256(block, n) >= SKIP_ENTROPY_256 && !repeats_within(block, n, scan))) {
+    /* A split stream uses the fixed mid set. Sampling raw hashes would
+     * select a class history for bytes the predictor will never see. */
+    if (sizes.split || n == 0 || (entropy_256(block, n) >= SKIP_ENTROPY_256 && !repeats_within(block, n, scan))) {
         sizes.class_code = 0;
         sizes.set_code = sizes.contexts == ADAPT_CONTEXTS_LEAN ? 3 : 0;
         sizes.period = 0;
@@ -2234,7 +2297,7 @@ static adapt_status encode_blocks(adapt_read_fn read, void *read_context, adapt_
         status = fail(error, ADAPT_ERROR_BAD_HEADER, 0, 0);
         goto done;
     }
-    sizes.x86 = !sizes.bmp && !text && x86_detect(block, n);
+    sizes.x86 = !sizes.split && !sizes.bmp && !text && x86_detect(block, n);
     if (sizes.x86 || sizes.bmp) {
         if (adapt_encode_memory_bound(sizes) > max_memory) {
             sizes.x86 = 0;

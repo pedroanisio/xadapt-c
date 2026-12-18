@@ -58,7 +58,7 @@ $(BUILD):
 
 # The model header and the sections it includes, in order: a change to any
 # of them rebuilds every unit that compiles the model.
-MODEL_H = adapt_model.h adapt_constants.h adapt_states.h adapt_coder.h adapt_tables.h adapt_model_state.h adapt_model_byte.h adapt_model_bit.h adapt_model_new.h adapt_blocks.h adapt_crc32.h
+MODEL_H = adapt_model.h adapt_constants.h adapt_states.h adapt_coder.h adapt_tables.h adapt_model_state.h adapt_model_byte.h adapt_model_bit.h adapt_model_new.h adapt_blocks.h adapt_crc32.h adapt_split.h
 
 $(BUILD)/adapt_decode.o: adapt_decode.c adapt.h $(MODEL_H) adapt_adaptive.h adapt_bmp.h adapt_text.h | $(BUILD)
 	$(CC) $(CFLAGS) -c -o $@ adapt_decode.c

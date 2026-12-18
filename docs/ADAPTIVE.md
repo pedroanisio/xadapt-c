@@ -124,3 +124,48 @@ adpat/c/build/cadapt encode image.bmp --transform bmp --adaptive retained -o ima
 ```
 
 Encoder memory is selected with a tier. `--max-memory` is a decoder limit.
+
+## Split blocks
+
+Use `cadapt encode RECORD --transform split -3` for files with dense
+digests. This opt-in mode selects mid with class history and period off,
+set zero, and no automatic text or x86 transform. It skips the first-block
+trials because the raw digest characters would bias the selection.
+The budget is still caller-selected. It does not change normal, fast or max.
+Older decoders reject both new versions, even if all blocks fall back.
+
+Versions 92 and 93 use the mid header without and with metadata, respectively.
+Methods 0, 1 and 2 retain their previous meanings. Method 7 is legal only
+in these versions. Its ordinary block header gives original and payload
+lengths. Inside the payload are two little-endian uint32 lengths (binary
+bytes, uncompressed structure bytes), then the binary bytes, then the
+structure. A structure that fills its declared length is literal and
+observed. A shorter structure uses the ordinary 12-bit arithmetic coder
+with exact consumption. Only the structure updates the predictor. The
+trailer length and CRC32 always describe the original bytes.
+
+Nonzero structure bytes are literals. A zero introduces a tag.
+
+| Tag | Output |
+| --- | --- |
+| 0 | Literal zero |
+| 1 | `sha256=` and 43 unpadded canonical Base64URL characters from 32 bytes |
+| 2, 3 | Lowercase hexadecimal from 16 or 32 bytes respectively |
+| 5, 6, 7 | As for 1, 2, 3, using a little-endian uint16 index in the structure instead of consuming binary bytes |
+
+An index identifies a 16-byte unit from the start of this block's binary
+lane. Its entire value must already have been consumed. Other tags,
+incomplete markers, overruns, unused binary bytes and inconsistent lengths
+are invalid. The encoder checks equality before making a reference.
+
+For every block of up to 256 KiB the encoder reuses the 256 KiB repeat
+scan as a 4096-entry index and a 240 KiB structure buffer. Binary bytes
+go directly into the framed output. The decoder expands into the existing
+output block. No new block buffers are needed. The encoder declines blocks
+under 512 bytes, sparse matches (under eight fields or fewer than one
+twelfth of the block in distinct stored binary bytes), lanes under 256 bytes
+or below seven bits of byte entropy, and layouts that fail to fit or save
+space before arithmetic coding. A declined block uses ordinary mid block
+selection. Splitting beats raw storage on accepted blocks, but can lose to
+a model that predicts the digest strings. Treat it as an explicit choice
+for this data class, not a guarantee of smaller output.
