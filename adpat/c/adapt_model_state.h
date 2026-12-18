@@ -257,6 +257,7 @@ static inline uint64_t table_blocks(adapt_sizes sizes) {
  * they span; with base NULL it only measures. */
 static inline size_t model_layout(model *m, uint8_t *base, adapt_sizes sizes) {
     size_t at = 0;
+    const int single = sizes.fast || sizes.mid;
 #define ADAPT_PLACE(field, type, bytes, align)                                                     \
     do {                                                                                            \
         at = (at + ((align) - 1)) & ~(size_t)((align) - 1);                                         \
@@ -264,22 +265,22 @@ static inline size_t model_layout(model *m, uint8_t *base, adapt_sizes sizes) {
         at += (bytes);                                                                              \
     } while (0)
     ADAPT_PLACE(table, uint8_t *, (size_t)table_blocks(sizes) * BLOCK, 4096);
-    ADAPT_PLACE(apm, uint16_t(*)[APM_BUCKETS], APM_CONTEXTS * sizeof(*m->apm), 4096);
-    ADAPT_PLACE(apm2, uint16_t(*)[APM_BUCKETS], APM2_CONTEXTS(sizes.max, sizes.compact) * sizeof(*m->apm2), 4096);
+    ADAPT_PLACE(apm, uint16_t(*)[APM_BUCKETS], sizes.fast ? 0 : APM_CONTEXTS * sizeof(*m->apm), 4096);
+    ADAPT_PLACE(apm2, uint16_t(*)[APM_BUCKETS], sizes.fast ? 0 : APM2_CONTEXTS(sizes.max, sizes.compact) * sizeof(*m->apm2), 4096);
     ADAPT_PLACE(mtab, uint32_t *, ((size_t)1 << sizes.match_log) * sizeof(uint32_t), 4096);
     ADAPT_PLACE(rtab, uint32_t *, (size_t)RUNS_OF(sizes.max) * RUN_SLOTS * sizeof(uint32_t), 4096);
     ADAPT_PLACE(hist, uint8_t *, (size_t)1 << sizes.window_log, 4096);
     /* the int32 arbiters of every model but model2, whose int16 ones follow */
     ADAPT_PLACE(weights, int32_t *, sizes.model2 ? 0 : MIXER_SETS * (size_t)ARBITER_STRIDE(sizes.fast, sizes.max) * sizeof(int32_t), 64);
-    ADAPT_PLACE(weights2, int32_t *, sizes.model2 ? 0 : MIXER2_SETS * (size_t)ARBITER_STRIDE(0, sizes.max) * sizeof(int32_t), 64);
-    ADAPT_PLACE(weights3, int32_t *, sizes.model2 ? 0 : MIXER34_SETS(sizes.compact) * (size_t)ARBITER_STRIDE(0, sizes.max) * sizeof(int32_t), 4096);
-    ADAPT_PLACE(weights4, int32_t *, sizes.model2 ? 0 : MIXER34_SETS(sizes.compact) * (size_t)ARBITER_STRIDE(0, sizes.max) * sizeof(int32_t), 4096);
+    ADAPT_PLACE(weights2, int32_t *, (single || sizes.model2) ? 0 : MIXER2_SETS * (size_t)ARBITER_STRIDE(0, sizes.max) * sizeof(int32_t), 64);
+    ADAPT_PLACE(weights3, int32_t *, (single || sizes.model2) ? 0 : MIXER34_SETS(sizes.compact) * (size_t)ARBITER_STRIDE(0, sizes.max) * sizeof(int32_t), 4096);
+    ADAPT_PLACE(weights4, int32_t *, (single || sizes.model2) ? 0 : MIXER34_SETS(sizes.compact) * (size_t)ARBITER_STRIDE(0, sizes.max) * sizeof(int32_t), 4096);
     ADAPT_PLACE(w16, int16_t *, sizes.model2 ? MIXER_SETS * (size_t)ARBITER_STRIDE(0, 1) * sizeof(int16_t) : 0, 64);
     ADAPT_PLACE(w16_2, int16_t *, sizes.model2 ? MIXER2_SETS * (size_t)ARBITER_STRIDE(0, 1) * sizeof(int16_t) : 0, 64);
     ADAPT_PLACE(w16_3, int16_t *, sizes.model2 ? MIXER34_SETS(sizes.compact) * (size_t)ARBITER_STRIDE(0, 1) * sizeof(int16_t) : 0, 4096);
     ADAPT_PLACE(w16_4, int16_t *, sizes.model2 ? MIXER34_SETS(sizes.compact) * (size_t)ARBITER_STRIDE(0, 1) * sizeof(int16_t) : 0, 4096);
     ADAPT_PLACE(w16_x, int16_t *, (size_t)EXTRA_SETS_OF(sizes.model2) * (size_t)ARBITER_STRIDE(0, 1) * sizeof(int16_t), 4096);
-    ADAPT_PLACE(wfinal, arbiter_final *, FINAL_SETS * sizeof(arbiter_final), 64);
+    ADAPT_PLACE(wfinal, arbiter_final *, single ? 0 : FINAL_SETS * sizeof(arbiter_final), 64);
     ADAPT_PLACE(row, uint8_t *, ROW_MAX, 64);
     ADAPT_PLACE(prow, uint8_t *, ROW_MAX, 64);
 #undef ADAPT_PLACE

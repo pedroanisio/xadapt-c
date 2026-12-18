@@ -185,7 +185,7 @@ static inline model *model_new_policy(adapt_sizes sizes, int legacy_model2) {
         for (i = 0; i < MIXER_SETS; i++) {
             memcpy(m->weights + i * (lanes + 1), row, (lanes + 1) * sizeof(int32_t));
         }
-        for (i = 0; i < MIXER2_SETS + 2 * MIXER34_SETS(m->compact); i++) {
+        for (i = 0; !m->fast && !m->mid && i < MIXER2_SETS + 2 * MIXER34_SETS(m->compact); i++) {
             int32_t *w = i < MIXER2_SETS ? m->weights2 + i * (lanes2 + 1)
                          : i < MIXER2_SETS + MIXER34_SETS(m->compact)
                              ? m->weights3 + (i - MIXER2_SETS) * (lanes2 + 1)
@@ -194,7 +194,7 @@ static inline model *model_new_policy(adapt_sizes sizes, int legacy_model2) {
         }
     }
     /* the final arbiter starts as the mean of its verdicts, four or five */
-    for (i = 0; i < FINAL_SETS; i++) {
+    for (i = 0; !m->fast && !m->mid && i < FINAL_SETS; i++) {
         size_t nf = (size_t)FINAL_INPUTS_ON(m, m->model2);
         for (j = 0; j < nf - 1; j++) {
             m->wfinal[i].w[j] = (1 << 16) / (int32_t)(nf - 1);
@@ -207,10 +207,10 @@ static inline model *model_new_policy(adapt_sizes sizes, int legacy_model2) {
     for (j = 0; j < APM_BUCKETS; j++) {
         apm_row[j] = (uint16_t)(squash(((int32_t)j - 16) * 128) * 16);
     }
-    for (i = 0; i < APM_CONTEXTS; i++) {
+    for (i = 0; !m->fast && i < APM_CONTEXTS; i++) {
         memcpy(m->apm[i], apm_row, sizeof(apm_row));
     }
-    for (i = 0; i < APM2_CONTEXTS(m->max, m->compact); i++) {
+    for (i = 0; !m->fast && i < APM2_CONTEXTS(m->max, m->compact); i++) {
         memcpy(m->apm2[i], apm_row, sizeof(apm_row));
     }
     m->pmix = 2048;

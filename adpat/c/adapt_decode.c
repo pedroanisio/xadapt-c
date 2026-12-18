@@ -280,8 +280,8 @@ uint64_t adapt_table_blocks(adapt_sizes sizes) {
 
 uint64_t adapt_model_bytes(adapt_sizes sizes) {
     return table_blocks(sizes) * 16 + (sizes.fast ? O1_BYTES : 0) + ((uint64_t)1 << sizes.match_log) * 4 +
-           (uint64_t)(APM_CONTEXTS + APM2_CONTEXTS(sizes.max, sizes.compact)) * APM_BUCKETS * 2 +
-           side_table_bytes(sizes.fast, sizes.max, sizes.compact, sizes.model2) +
+           (sizes.fast ? 0 : (uint64_t)(APM_CONTEXTS + APM2_CONTEXTS(sizes.max, sizes.compact)) * APM_BUCKETS * 2) +
+           side_table_bytes(sizes.fast, sizes.mid, sizes.max, sizes.compact, sizes.model2) +
            ((uint64_t)1 << sizes.window_log) + (sizes.adaptive ? sizeof(adaptive_model) : 0);
 }
 
