@@ -324,7 +324,7 @@ extern "C" {
 #define ADAPT_MAX_PRECISE_KEYS_METADATA_VERSION 90u
 #define ADAPT_MAX_PRECISE_KEYS_BINARY_METADATA_VERSION 91u
 
-/* Mid predictor with optional block-local digest separation (method 7). */
+/* Mid predictor with optional block-local digest separation (methods 7, 8 and 10). */
 #define ADAPT_SPLIT_VERSION 92u
 #define ADAPT_SPLIT_METADATA_VERSION 93u
 /* Bits of the probability the coder splits its interval by. */

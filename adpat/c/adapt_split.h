@@ -135,4 +135,278 @@ static inline int split_decode(model *m, size_t raw, const uint8_t *p, size_t n,
     }
     return !state && used == side && pos == raw && (coded == len || arith_consumed_exactly(&a));
 }
+
+/* Method 8. File sizes occupy their own arithmetic stream. Learn the
+ * bit length with a small binary tree, then send the low bits verbatim.
+ * A block has fewer than 5000 digest rows, so counts fit in uint16_t. */
+typedef struct record_tree {
+    uint16_t count[128];
+} record_tree;
+
+static inline uint32_t record_prob(const record_tree *tree, unsigned node) {
+    unsigned a = tree->count[node * 2], b = tree->count[node * 2 + 1];
+    return 1 + (4094u * (b + 1)) / (a + b + 2);
+}
+
+static inline void record_number(record_tree *tree, arith_enc *e, uint32_t number) {
+    unsigned bits = 0, node = 1;
+    for (uint32_t v = number; v; v >>= 1) bits++;
+    for (int i = 5; i >= 0; i--) {
+        unsigned bit = (bits >> i) & 1;
+        arith_encode(e, bit, record_prob(tree, node), 12);
+        node = 2 * node + bit;
+        tree->count[node]++;
+    }
+    for (int i = (int)bits - 2; i >= 0; i--)
+        arith_encode(e, (number >> i) & 1, 2048, 12);
+}
+
+static inline size_t record_decimal(record_tree *tree, arith *a, uint8_t digits[10]) {
+    unsigned node = 1;
+    uint32_t value;
+    size_t length = 0;
+    while (node < 64) {
+        node = 2 * node + arith_decode(a, record_prob(tree, node), 12);
+        tree->count[node]++;
+    }
+    if (node > 96) return 0;
+    value = node != 64;
+    for (unsigned i = 65; i < node; i++) value = (value << 1) | arith_decode(a, 2048, 12);
+    do {
+        digits[length++] = (uint8_t)('0' + value % 10);
+        value /= 10;
+    } while (value);
+    return length;
+}
+
+#define RECORD_HEADER 12u
+#define RECORD_DIR 0u
+#define RECORD_ALIAS 1u
+#define RECORD_FRAGMENT 2u
+#define RECORD_END 3u
+#define RECORD_SUFFIXES 7u
+static const char *const record_suffix[] = {"", ".py", ".pyi", ".h", ".hpp", ".pyc"};
+
+/* Stream tokens into the output block. Each block starts with empty
+ * history. 256 is an end-of-stream sentinel, never a literal. */
+typedef struct token_input {
+    arith a;
+    const uint8_t *literal;
+    model *m;
+    size_t left;
+} token_input;
+
+static inline unsigned token_get(token_input *r) {
+    uint8_t b;
+    if (!r->left) return 256;
+    r->left--;
+    if (r->literal) return *r->literal++;
+    decode_bytes(r->m, &r->a, 1, &b, 0);
+    return b;
+}
+
+static inline int token_begin(token_input *r, model *m, const uint8_t *p, size_t coded) {
+    r->m = m;
+    if (coded == r->left) {
+        r->literal = p;
+        observe_bytes(m, p, coded);
+    } else {
+        if (coded < 4 || coded > r->left) return 0;
+        arith_init(&r->a, p, coded);
+    }
+    return 1;
+}
+
+static inline int record_decode(model *m, size_t raw, const uint8_t *p, size_t n, uint8_t *out) {
+    record_tree tree = {{0}};
+    token_input r = {0};
+    arith numbers;
+    size_t side, sizes, coded, pos = 0, used = 0, dir = 0, prefix = 0, names = 0;
+    size_t extension = 0, extlen = 0;
+    uint32_t starts[256];
+    uint8_t lengths[256];
+    if (n < RECORD_HEADER) return 0;
+    side = le32(p);
+    sizes = le32(p + 4);
+    r.left = le32(p + 8);
+    p += RECORD_HEADER;
+    n -= RECORD_HEADER;
+    if (!side || side % 32 || side > n || sizes < 4 || sizes > n - side || !r.left || r.left > raw) return 0;
+    arith_init(&numbers, p + side, sizes);
+    coded = n - side - sizes;
+    if (!token_begin(&r, m, p + side + sizes, coded)) return 0;
+    while (r.left) {
+        unsigned c = token_get(&r), type, suffix;
+        size_t start, stem, len;
+        if (c == RECORD_FRAGMENT) {
+            unsigned lo = token_get(&r);
+            unsigned hi = token_get(&r);
+            size_t count = lo + 256u * hi;
+            if (lo > 255 || hi > 255 || !count || count > raw - pos || count > r.left) return 0;
+            while (count--) out[pos++] = (uint8_t)token_get(&r);
+            continue;
+        }
+        if (c == RECORD_DIR) {
+            unsigned shared = token_get(&r);
+            if (shared > 255 || shared > prefix || shared > raw - pos) return 0;
+            if (shared) memcpy(out + pos, out + dir, shared);
+            dir = pos;
+            pos += shared;
+            while ((c = token_get(&r)) != RECORD_DIR) {
+                if (c > 255 || pos == raw) return 0;
+                out[pos++] = (uint8_t)c;
+            }
+            prefix = pos - dir;
+            c = token_get(&r);
+        } else {
+            if (prefix > raw - pos) return 0;
+            if (prefix) memcpy(out + pos, out + dir, prefix);
+            pos += prefix;
+        }
+        start = pos;
+        if (c == RECORD_ALIAS) {
+            unsigned back = token_get(&r);
+            size_t slot = (names - back - 1) & 255;
+            if (back >= names || back > 255 || !lengths[slot] || lengths[slot] > raw - pos) return 0;
+            memcpy(out + pos, out + starts[slot], lengths[slot]);
+            pos += lengths[slot];
+            c = token_get(&r);
+        }
+        while (c >= 32) {
+            if (pos == raw || c > 255) return 0;
+            out[pos++] = (uint8_t)c;
+            c = token_get(&r);
+        }
+        if (c < RECORD_END || c >= RECORD_END + RECORD_SUFFIXES * 3) return 0;
+        suffix = (c - RECORD_END) / 3;
+        type = (c - RECORD_END) % 3;
+        if (suffix == RECORD_SUFFIXES - 1) {
+            if (type || !extlen || extlen > raw - pos) return 0;
+            len = extlen;
+            memcpy(out + pos, out + extension, len);
+        } else {
+            len = strlen(record_suffix[suffix]);
+            if (len > raw - pos) return 0;
+            memcpy(out + pos, record_suffix[suffix], len);
+        }
+        pos += len;
+        if (raw - pos < 4) return 0;
+        if (!type) {
+            for (stem = start; stem < pos && out[stem] != '.'; stem++) {}
+            starts[names & 255] = (uint32_t)start;
+            lengths[names++ & 255] = stem - start > 255 ? 0 : (uint8_t)(stem - start);
+            extension = stem;
+            extlen = pos - stem;
+            memcpy(out + pos, ",,\r\n", 4);
+            pos += 4;
+        } else {
+            size_t offset = used;
+            uint8_t digits[10];
+            if (type == 2) {
+                unsigned lo = token_get(&r);
+                unsigned hi = token_get(&r);
+                offset = (lo + 256u * hi) * 32u;
+                if (lo > 255 || hi > 255 || offset >= used) return 0;
+            } else {
+                if (used == side) return 0;
+                used += 32;
+            }
+            len = record_decimal(&tree, &numbers, digits);
+            if (!len || 54 + len > raw - pos) return 0;
+            out[pos++] = ',';
+            split_render(out + pos, p + offset, SPLIT_SHA);
+            pos += 50;
+            out[pos++] = ',';
+            while (len) out[pos++] = digits[--len];
+            out[pos++] = '\r';
+            out[pos++] = '\n';
+        }
+    }
+    return pos == raw && used == side && arith_consumed_exactly(&numbers) &&
+           (r.literal || arith_consumed_exactly(&r.a));
+}
+
+/* Method 10 has its own tag space. No lookups survive a block. A
+ * numeric reference reads a fixed-width unsigned decimal in the output,
+ * so intervening literals and different line lengths need no state. */
+#define FIELD_UUID 1u
+#define FIELD_COPY 2u
+
+static inline int field_number(const uint8_t *p, size_t width, uint64_t *value) {
+    uint64_t v = 0;
+    for (size_t i = 0; i < width; i++) {
+        unsigned d = (unsigned)p[i] - '0';
+        if (d > 9) return 0;
+        v = v * 10 + d;
+    }
+    *value = v;
+    return 1;
+}
+
+static inline int field_dash(size_t i) {
+    return i == 8 || i == 13 || i == 18 || i == 23;
+}
+
+static inline int fields_decode(model *m, size_t raw, const uint8_t *p, size_t n, uint8_t *out) {
+    token_input r = {0};
+    size_t side, coded, used = 0, pos = 0;
+    if (n < SPLIT_HEADER) return 0;
+    side = le32(p);
+    r.left = le32(p + 4);
+    p += SPLIT_HEADER;
+    if (side % 16 || side > n - SPLIT_HEADER || !r.left || r.left >= raw) return 0;
+    coded = n - SPLIT_HEADER - side;
+    if (!token_begin(&r, m, p + side, coded)) return 0;
+    while (r.left) {
+        unsigned c = token_get(&r);
+        if (pos == raw) return 0;
+        if (c) {
+            out[pos++] = (uint8_t)c;
+            continue;
+        }
+        c = token_get(&r);
+        if (!c) {
+            out[pos++] = 0;
+        } else if (c == FIELD_UUID) {
+            static const char hex[] = "0123456789abcdef";
+            if (raw - pos < 36 || side - used < 16) return 0;
+            for (size_t j = 0; j < 36;) {
+                if (field_dash(j)) {
+                    out[pos++] = '-';
+                    j++;
+                } else {
+                    out[pos++] = (uint8_t)hex[p[used] >> 4];
+                    out[pos++] = (uint8_t)hex[p[used++] & 15];
+                    j += 2;
+                }
+            }
+        } else {
+            size_t distance, width = c;
+            if (r.left < 3) return 0;
+            distance = token_get(&r);
+            distance += 256u * token_get(&r);
+            if (distance > pos) return 0;
+            if (c == FIELD_COPY) {
+                if (r.left < 2) return 0;
+                width = token_get(&r);
+                width += 256u * token_get(&r);
+                if (width < 64 || width > distance || width > raw - pos) return 0;
+                memcpy(out + pos, out + pos - distance, width);
+            } else {
+                uint64_t v;
+                unsigned delta = token_get(&r);
+                if (width < 6 || width > 18 || width > distance || width > raw - pos ||
+                    !field_number(out + pos - distance, width, &v) || v + delta < 128) return 0;
+                v = v + delta - 128;
+                for (size_t j = width; j; j--) {
+                    out[pos + j - 1] = (uint8_t)('0' + v % 10);
+                    v /= 10;
+                }
+                if (v) return 0;
+            }
+            pos += width;
+        }
+    }
+    return used == side && pos == raw && (r.literal || arith_consumed_exactly(&r.a));
+}
 #endif

@@ -382,6 +382,23 @@ class TelemetryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected block method"):
             telemetry.inspect_container(named)
 
+    def test_record_lanes(self) -> None:
+        import base64
+        import hashlib
+        raw = b"".join(b"same/name.py,sha256=" + base64.urlsafe_b64encode(hashlib.sha256(str(i).encode()).digest())[:-1]
+                       + b",100\r\n" for i in range(96))
+        named = self.root / "record.adpt"
+        subprocess.run([str(CADAPT), "encode", "-", "-3", "--transform", "split",
+                        "-o", str(named)], check=True, capture_output=True, input=raw)
+        row = telemetry.inspect_container(named)
+        self.assertEqual((row["record_blocks"], row["split_binary_bytes"]), (1, 96 * 32))
+        self.assertGreaterEqual(row["record_number_bytes"], 4)
+        damaged = bytearray(named.read_bytes())
+        damaged[21:25] = bytes(4)
+        named.write_bytes(damaged)
+        with self.assertRaisesRegex(ValueError, "record lane"):
+            telemetry.inspect_container(named)
+
     def test_profiles_and_segment_framing(self) -> None:
         """Every profile the CLI writes is read back by profile, not by a
         version number: a container written to a file carries metadata, so its

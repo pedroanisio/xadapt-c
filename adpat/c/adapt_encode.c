@@ -770,6 +770,247 @@ static size_t code_block(model *m, const uint8_t *block, size_t n, uint8_t *code
     return ok ? payload : 0;
 }
 
+/* Fixed-width counters and Unix timestamps in the same CSV/TSV column,
+ * canonical UUIDs and long exact matches. A hit is checked byte for byte
+ * and never overlaps the destination. */
+static size_t fields_encode(model *m, const uint8_t *block, size_t n, uint32_t *scan, uint8_t *payload) {
+    enum { FIELD_SLOTS = 4096 };
+    uint8_t *tokens = (uint8_t *)(scan + FIELD_SLOTS), *side = payload + SPLIT_HEADER;
+    const size_t cap = (SCAN_SLOTS - FIELD_SLOTS) * sizeof(*scan);
+    size_t i = 0, len = 0, used = 0, column = 0, last[32] = {0}, covered = 0, coded;
+    int precise;
+    if (n < 1024) return 0;
+    /* A short exact period already costs the predictor very little.
+     * Avoid spending tags on constant timestamps and repeated lines. */
+    for (size_t d = 1; d <= 64; d++)
+        if (block[0] == block[d] && !memcmp(block, block + d, n - d)) return 0;
+    memset(scan, 0, FIELD_SLOTS * sizeof(*scan));
+    while (i < n) {
+        size_t width = 0;
+        if (len + 6 > cap) return 0;
+        if (n - i >= 36 && block[i + 8] == '-' && block[i + 13] == '-' &&
+            (!i || split_hex(block[i - 1]) < 0) && (n - i == 36 || split_hex(block[i + 36]) < 0)) {
+            uint8_t value[16];
+            size_t j = 0, at = 0;
+            while (j < 36) {
+                if (field_dash(j)) {
+                    if (block[i + j++] != '-') break;
+                } else {
+                    int a = split_hex(block[i + j]), b = split_hex(block[i + j + 1]);
+                    if (a < 0 || b < 0) break;
+                    value[at++] = (uint8_t)(a * 16 + b);
+                    j += 2;
+                }
+            }
+            if (at == 16) {
+                tokens[len++] = 0;
+                tokens[len++] = FIELD_UUID;
+                memcpy(side + used, value, 16);
+                used += 16;
+                i += 36;
+                continue;
+            }
+        }
+        if (column < 32 && (!i || block[i - 1] == ',' || block[i - 1] == '\t' || block[i - 1] == '\n')) {
+            size_t prev = last[column];
+            while (width < 19 && width < n - i && block[i + width] >= '0' && block[i + width] <= '9') width++;
+            if (width >= 6 && width <= 18) {
+                last[column] = i + 1;
+                if (prev && i - (prev - 1) <= 65535 && i - (prev - 1) >= width) {
+                    size_t d = i - (prev - 1);
+                    uint64_t a, b;
+                    if (field_number(block + i - d, width, &a) && field_number(block + i, width, &b) &&
+                        a <= b + 128 && b < a + 128) {
+                        tokens[len++] = 0;
+                        tokens[len++] = (uint8_t)width;
+                        tokens[len++] = (uint8_t)d;
+                        tokens[len++] = (uint8_t)(d >> 8);
+                        tokens[len++] = (uint8_t)(b + 128 - a);
+                        i += width;
+                        covered += width;
+                        continue;
+                    }
+                }
+            }
+        }
+        if (n - i >= 64) {
+            size_t slot = (size_t)(mix64(le64(block + i)) >> 52);
+            size_t prev = scan[slot];
+            scan[slot] = (uint32_t)i + 1;
+            if (prev && i - (prev - 1) >= 64 && i - (prev - 1) <= 65535 &&
+                !memcmp(block + i, block + prev - 1, 64)) {
+                size_t d = i - (prev - 1);
+                width = 64;
+                while (width < d && width < n - i && block[i + width] == block[i - d + width]) width++;
+                tokens[len++] = 0;
+                tokens[len++] = FIELD_COPY;
+                tokens[len++] = (uint8_t)d;
+                tokens[len++] = (uint8_t)(d >> 8);
+                tokens[len++] = (uint8_t)width;
+                tokens[len++] = (uint8_t)(width >> 8);
+                for (size_t k = 0; k < width; k++) {
+                    if (block[i + k] == '\n') column = 0;
+                    else if (block[i + k] == ',' || block[i + k] == '\t') column++;
+                }
+                i += width;
+                covered += width;
+                continue;
+            }
+        }
+        if (block[i] == '\n') column = 0;
+        else if (block[i] == ',' || block[i] == '\t') column++;
+        if (!block[i]) tokens[len++] = 0;
+        tokens[len++] = block[i++];
+    }
+    if (used + covered < n / 5 || SPLIT_HEADER + len + used >= n ||
+        (used && (used < 256 || entropy_256(side, used) < 7 * 256))) return 0;
+    bmp_store32(payload, (uint32_t)used);
+    bmp_store32(payload + 4, (uint32_t)len);
+    coded = code_block(m, tokens, len, side + used, len, NULL, 0, &precise);
+    if (!coded) {
+        memcpy(side + used, tokens, len);
+        coded = len;
+    }
+    return SPLIT_HEADER + used + coded;
+}
+
+/* Sorted path,sha256=...,size records. Reuse scan for the digest index,
+ * number stream and path tokens. Declining a block never trains the model. */
+static size_t record_encode(model *m, const uint8_t *block, size_t n, uint32_t *scan, uint8_t *payload) {
+    enum { RECORD_SLOTS = 8192, NUMBER_BYTES = 32768 };
+    record_tree tree = {{0}};
+    arith_enc nums;
+    uint8_t *numbers = (uint8_t *)(scan + RECORD_SLOTS), *tokens = numbers + NUMBER_BYTES;
+    const size_t cap = (SCAN_SLOTS - RECORD_SLOTS) * sizeof(*scan) - NUMBER_BYTES;
+    uint8_t *side = payload + RECORD_HEADER;
+    uint32_t starts[256];
+    uint8_t lengths[256];
+    size_t i = 0, used = 0, len = 0, prefix = 0, dir = 0, names = 0, sizes, coded;
+    size_t extension = 0, extlen = 0;
+    int precise;
+    if (n < 4096 || !memchr(block, '\n', 1024)) return 0;
+    memset(scan, 0, RECORD_SLOTS * sizeof(*scan));
+    arith_enc_init(&nums, numbers, NUMBER_BYTES);
+    while (i < n) {
+        const uint8_t *nl = memchr(block + i, '\n', n - i);
+        size_t end = nl ? (size_t)(nl - block) + 1 : n;
+        size_t start = i, comma = i, stop, stem, width, ref = 0;
+        unsigned type = 0, suffix = 0;
+        if (end - i > 1024 || len + (end - i) + 6 > cap) return 0;
+        while (comma < end && block[comma] >= 32 && block[comma] != ',') {
+            if (block[comma] == '/') start = comma + 1;
+            comma++;
+        }
+        if (comma == start || end - comma < 4 || block[comma] != ',' ||
+            block[end - 2] != '\r' || block[end - 1] != '\n') goto fragment;
+        if (end - comma != 4 || block[comma + 1] != ',') {
+            uint8_t value[32];
+            unsigned kind;
+            uint32_t size = 0;
+            size_t slot;
+            if (end - comma < 55 || block[comma + 51] != ',' ||
+                split_field(block + comma + 1, 50, value, &kind) != 50 ||
+                (block[comma + 52] == '0' && end - comma > 55)) goto fragment;
+            for (size_t j = comma + 52; j < end - 2; j++) {
+                unsigned d = (unsigned)block[j] - '0';
+                if (d > 9 || size > (UINT32_MAX - d) / 10) goto fragment;
+                size = size * 10 + d;
+            }
+            record_number(&tree, &nums, size);
+            slot = (le32(value) * 2654435761u) >> 19;
+            for (unsigned j = 0; j < 8 && scan[slot]; j++) {
+                ref = scan[slot] - 1;
+                if (!memcmp(side + ref, value, 32)) {
+                    type = 2;
+                    break;
+                }
+                slot = (slot + 1) % RECORD_SLOTS;
+            }
+            if (!type) {
+                if (RECORD_HEADER + used + 32 >= n) return 0;
+                scan[slot] = (uint32_t)used + 1;
+                memcpy(side + used, value, 32);
+                used += 32;
+                type = 1;
+            }
+        }
+        if (start - i != prefix || memcmp(block + i, block + dir, prefix)) {
+            size_t shared = 0;
+            while (shared < prefix && shared < start - i && shared < 255 &&
+                   block[dir + shared] == block[i + shared]) shared++;
+            prefix = start - i;
+            dir = i;
+            tokens[len++] = RECORD_DIR;
+            tokens[len++] = (uint8_t)shared;
+            memcpy(tokens + len, block + dir + shared, prefix - shared);
+            len += prefix - shared;
+            tokens[len++] = RECORD_DIR;
+        }
+        for (stem = start; stem < comma && block[stem] != '.'; stem++) {}
+        width = stem - start;
+        stop = comma;
+        for (unsigned j = 1; j < RECORD_SUFFIXES - 1; j++) {
+            size_t k = strlen(record_suffix[j]);
+            if (comma - start >= k && !memcmp(block + comma - k, record_suffix[j], k)) {
+                suffix = j;
+                stop -= k;
+                break;
+            }
+        }
+        if (!type) {
+            if (extlen && comma - stem == extlen && !memcmp(block + stem, block + extension, extlen)) {
+                suffix = RECORD_SUFFIXES - 1;
+                stop = stem;
+            }
+            extension = stem;
+            extlen = comma - stem;
+            starts[names & 255] = (uint32_t)start;
+            lengths[names++ & 255] = width > 255 ? 0 : (uint8_t)width;
+        } else if (width >= 3 && width <= 255) {
+            for (unsigned back = 0; back < 256 && back < names; back++) {
+                size_t slot = (names - back - 1) & 255;
+                if (lengths[slot] == width && !memcmp(block + starts[slot], block + start, width)) {
+                    tokens[len++] = RECORD_ALIAS;
+                    tokens[len++] = (uint8_t)back;
+                    start = stem;
+                    break;
+                }
+            }
+        }
+        memcpy(tokens + len, block + start, stop - start);
+        len += stop - start;
+        tokens[len++] = (uint8_t)(RECORD_END + 3 * suffix + type);
+        if (type == 2) {
+            tokens[len++] = (uint8_t)(ref / 32);
+            tokens[len++] = (uint8_t)(ref / 8192);
+        }
+        i = end;
+        continue;
+fragment:
+        /* A fixed block boundary can bisect the first and last row. */
+        if (i && end != n) return 0;
+        tokens[len++] = RECORD_FRAGMENT;
+        tokens[len++] = (uint8_t)(end - i);
+        tokens[len++] = (uint8_t)((end - i) >> 8);
+        memcpy(tokens + len, block + i, end - i);
+        len += end - i;
+        i = end;
+    }
+    sizes = arith_enc_finish(&nums);
+    if (nums.overflow || used < 512 || used < n / 16 || RECORD_HEADER + used + sizes + len >= n ||
+        entropy_256(side, used) < 7 * 256) return 0;
+    bmp_store32(payload, (uint32_t)used);
+    bmp_store32(payload + 4, (uint32_t)sizes);
+    bmp_store32(payload + 8, (uint32_t)len);
+    memcpy(side + used, numbers, sizes);
+    coded = code_block(m, tokens, len, side + used + sizes, len, NULL, 0, &precise);
+    if (!coded) {
+        memcpy(side + used + sizes, tokens, len);
+        coded = len;
+    }
+    return RECORD_HEADER + used + sizes + coded;
+}
+
 /* Reuse the repeat scan for the structure and a direct-mapped dictionary.
  * A collision can cost a reference, never change the reconstructed bytes.
  * No model update until the layout fits inside the original block. */
@@ -841,8 +1082,12 @@ static size_t frame_block(model *m, adapt_sizes sizes, uint8_t *block, size_t n,
     } else if (sizes.x86) {
         x86_forward(block, n);
     }
-    if (sizes.split && (payload_len = split_encode(m, block, n, scan, framed + ADAPT_BLOCK_HEADER_BYTES)) != 0) {
+    if (sizes.split && (payload_len = record_encode(m, block, n, scan, framed + ADAPT_BLOCK_HEADER_BYTES)) != 0) {
+        method = METHOD_RECORD;
+    } else if (sizes.split && (payload_len = split_encode(m, block, n, scan, framed + ADAPT_BLOCK_HEADER_BYTES)) != 0) {
         method = METHOD_SPLIT;
+    } else if (sizes.split && (payload_len = fields_encode(m, block, n, scan, framed + ADAPT_BLOCK_HEADER_BYTES)) != 0) {
+        method = METHOD_FIELDS;
     } else if (entropy_256(block, n) >= SKIP_ENTROPY_256 && !model_has_repeat(m, block, n, scan)) {
         skip_bytes(m, block, n);
         memcpy(framed + ADAPT_BLOCK_HEADER_BYTES, block, n);

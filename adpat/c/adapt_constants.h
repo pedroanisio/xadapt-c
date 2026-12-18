@@ -224,6 +224,8 @@ static const char *const CONTEXT_NAMES[HASHED] = {"o1",    "o2",     "o3",      
  * carries it. */
 #define METHOD_MODELED_PRECISE 6
 #define METHOD_SPLIT 7
+#define METHOD_RECORD 8
+#define METHOD_FIELDS 10
 #define TRAILER_PAYLOAD 12
 /* Slots of the encoder's per-block repeat scan; counted in the workspace
  * bound the two sides share. */
