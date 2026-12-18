@@ -85,7 +85,10 @@ def load_manifest(path: Path = MANIFEST) -> dict:
 
 def download(url: str, expected_sha256: str, expected_bytes: int) -> bytes:
     try:
-        with urllib.request.urlopen(url, timeout=TIMEOUT) as response:
+        # Identify the benchmark fetcher. Canterbury refuses the default
+        # Python-urllib agent. Keep both archive and member hashes pinned.
+        request = urllib.request.Request(url, headers={"User-Agent": "cadapt-corpus/1.0 (+https://github.com/pedroanisio/xadapt-c)"})
+        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
             data = response.read()
     except (urllib.error.URLError, OSError) as error:
         raise FetchError(f"{url}: {error}") from error
