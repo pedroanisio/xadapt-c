@@ -1,8 +1,11 @@
-/* Linux research client: compare table/window allocations through the public
+/* POSIX research client: compare table/window allocations through the public
  * codec API. It writes an ordinary max-profile container with filesystem
  * metadata. No predictor constants or codec sources change between probes.
  * Source: OpenAI GPT-6 via Codex. */
 #define _POSIX_C_SOURCE 200809L
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
 #include "../adapt.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -85,10 +88,15 @@ int main(int argc, char **argv) {
     out.file = fdopen(fd, "wb");
     if (!out.file) { close(fd); fclose(source); return 1; }
     out.metadata.mode = (uint32_t)(source_stat.st_mode & 07777);
-    out.metadata.atime_seconds = source_stat.st_atim.tv_sec;
-    out.metadata.atime_nanoseconds = (uint32_t)source_stat.st_atim.tv_nsec;
-    out.metadata.mtime_seconds = source_stat.st_mtim.tv_sec;
-    out.metadata.mtime_nanoseconds = (uint32_t)source_stat.st_mtim.tv_nsec;
+#ifdef __APPLE__
+    const struct timespec accessed = source_stat.st_atimespec, modified = source_stat.st_mtimespec;
+#else
+    const struct timespec accessed = source_stat.st_atim, modified = source_stat.st_mtim;
+#endif
+    out.metadata.atime_seconds = accessed.tv_sec;
+    out.metadata.atime_nanoseconds = (uint32_t)accessed.tv_nsec;
+    out.metadata.mtime_seconds = modified.tv_sec;
+    out.metadata.mtime_nanoseconds = (uint32_t)modified.tv_nsec;
     status = adapt_encode_stream(read_source, source, write_container, &out, sizes, budget, &stats, &error);
     fclose(source);
     closed = fclose(out.file);
