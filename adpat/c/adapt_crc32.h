@@ -180,13 +180,23 @@ static inline adapt_status read_block(const uint8_t *src, size_t len, size_t *po
     return ADAPT_OK;
 }
 
-/* Bytes the run tables, arbiter weights and line buffers occupy under a
- * profile. */
+/* Extra arbiters of the multiple-arbiter profiles. Also the historical
+ * reservation for fast/mid when selecting the context table size. */
+static inline uint64_t extra_arbiter_bytes(int max, int compact, int model2) {
+    uint64_t wbytes = model2 ? 2 : 4;
+    return (uint64_t)(MIXER2_SETS + 2 * MIXER34_SETS(compact) + EXTRA_SETS_OF(model2)) *
+               ARBITER_STRIDE(0, max) * wbytes + (uint64_t)FINAL_SETS * (FINAL_INPUTS + 1) * 4;
+}
+
+static inline uint64_t calibration_bytes(int max, int compact) {
+    return (uint64_t)(APM_CONTEXTS + APM2_CONTEXTS(max, compact)) * APM_BUCKETS * 2;
+}
+
+/* Bytes the run tables, arbiter weights and line buffers occupy. */
 static inline uint64_t side_table_bytes(int fast, int mid, int max, int compact, int model2) {
     uint64_t wbytes = model2 ? 2 : 4;
     return (uint64_t)RUNS_OF(max) * RUN_SLOTS * 4 + (uint64_t)MIXER_SETS * ARBITER_STRIDE(fast, max) * wbytes +
-           (fast || mid ? 0 : (uint64_t)(MIXER2_SETS + 2 * MIXER34_SETS(compact) + EXTRA_SETS_OF(model2)) * ARBITER_STRIDE(0, max) * wbytes +
-           (uint64_t)FINAL_SETS * (FINAL_INPUTS + 1) * 4) + 2 * ROW_MAX;
+           (fast || mid ? 0 : extra_arbiter_bytes(max, compact, model2)) + 2 * ROW_MAX;
 }
 
 /* Bytes one block's workspace takes: the block, its coded form, the framed

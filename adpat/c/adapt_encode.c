@@ -384,11 +384,16 @@ uint64_t adapt_threads_encode_memory_bound(adapt_sizes sizes, uint64_t threads, 
  * the ordinary header (FMT-2/FMT-6). Bounds include every live worker. */
 static uint64_t context_allocation_bound(adapt_sizes s, uint64_t workers,
                                           uint64_t segment_bytes, int verified) {
+    /* Keep 0.13's table/window/recall choices. Reinvesting the savings
+     * changes encoded bytes at tier boundaries. This is a sizing policy
+     * only: actual allocations and public runtime bounds stay compact. */
+    uint64_t reserve = (s.mid || s.fast ? extra_arbiter_bytes(0, 0, 0) : 0) +
+                       (s.fast ? calibration_bytes(0, 0) : 0);
     if (workers >= 2) {
-        uint64_t per_worker = adapt_model_bytes(s) + block_workspace() + adapt_segment_out_bound(segment_bytes);
+        uint64_t per_worker = adapt_model_bytes(s) + reserve + block_workspace() + adapt_segment_out_bound(segment_bytes);
         return saturating_add(saturating_mul(per_worker, workers), HEADROOM);
     }
-    return verified ? adapt_verified_memory_bound(s) : adapt_encode_memory_bound(s);
+    return verified ? adapt_verified_memory_bound(s) + 2 * reserve : adapt_encode_memory_bound(s) + reserve;
 }
 
 adapt_status adapt_sizes_prioritize_context(int length_known, uint64_t length, uint64_t max_memory,
@@ -406,7 +411,7 @@ adapt_status adapt_sizes_prioritize_context(int length_known, uint64_t length, u
     floor.table_log = TABLE_LOG_MIN;
     floor.match_log = MATCH_LOG_MIN;
     floor.window_log = WINDOW_LOG_MIN;
-    if (!length_known && adapt_verified_memory_bound(floor) <= max_memory) verified = 1;
+    if (!length_known && context_allocation_bound(floor, 1, segment_bytes, 1) <= max_memory) verified = 1;
     /* The supplied sizes must already fit: this policy never silently shrinks
      * a caller's table or recall index to repair an invalid budget. */
     if (check_memory(context_allocation_bound(s, workers, segment_bytes, verified), max_memory, error) != ADAPT_OK)
