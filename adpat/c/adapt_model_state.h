@@ -194,6 +194,12 @@ typedef struct model {
     uint16_t (*apm2)[APM_BUCKETS];
     size_t apm2_ctx;
     size_t apm2_j;
+    /* A split stream uses the same 65536 logical rows in each stage,
+     * but assigns backing rows in first-use order. The index stores
+     * dense index + 1, with zero reserved for rows not yet observed. */
+    uint16_t apm_initial[APM_BUCKETS];
+    uint16_t *apm_index, *apm2_index;
+    size_t apm_used, apm2_used;
     /* The byte's part of the second stage's row and of the fourth
      * arbiter's set — an order-2 hash and the word hash — computed once
      * in start_byte() rather than on every bit. */
@@ -232,6 +238,22 @@ typedef struct model {
     adaptive_model *adaptive;
 } model;
 
+/* The split calibration rows are densely stored and typically cached.
+ * Prefetch their indexes rather than loading both indexes early. */
+static inline void calibration_prefetch(model *m, size_t ctx, size_t ctx2) {
+    if (m->split) {
+        ADAPT_PREFETCH(m->apm_index + ctx);
+        ADAPT_PREFETCH(m->apm2_index + ctx2);
+    } else {
+        ADAPT_PREFETCH(m->apm[ctx]);
+        ADAPT_PREFETCH((const char *)m->apm[ctx] + 64);
+        ADAPT_PREFETCH(m->apm2[ctx2]);
+        ADAPT_PREFETCH((const char *)m->apm2[ctx2] + 64);
+    }
+    (void)ctx;
+    (void)ctx2;
+}
+
 static inline void model_free(model *m) {
     if (m == NULL) {
         return;
@@ -268,6 +290,8 @@ static inline size_t model_layout(model *m, uint8_t *base, adapt_sizes sizes) {
     ADAPT_PLACE(table, uint8_t *, (size_t)table_blocks(sizes) * BLOCK, 4096);
     ADAPT_PLACE(apm, uint16_t(*)[APM_BUCKETS], sizes.fast ? 0 : APM_CONTEXTS * sizeof(*m->apm), 4096);
     ADAPT_PLACE(apm2, uint16_t(*)[APM_BUCKETS], sizes.fast ? 0 : APM2_CONTEXTS(sizes.max, sizes.compact) * sizeof(*m->apm2), 4096);
+    ADAPT_PLACE(apm_index, uint16_t *, sizes.split ? APM_CONTEXTS * sizeof(uint16_t) : 0, 4096);
+    ADAPT_PLACE(apm2_index, uint16_t *, sizes.split ? APM_CONTEXTS * sizeof(uint16_t) : 0, 4096);
     ADAPT_PLACE(mtab, uint32_t *, ((size_t)1 << sizes.match_log) * sizeof(uint32_t), 4096);
     ADAPT_PLACE(rtab, uint32_t *, (size_t)RUNS_OF(sizes.max) * RUN_SLOTS * sizeof(uint32_t), 4096);
     ADAPT_PLACE(hist, uint8_t *, (size_t)1 << sizes.window_log, 4096);
@@ -301,7 +325,17 @@ static inline int model_arena(model *m, adapt_sizes sizes) {
     base = (uint8_t *)(((uintptr_t)p + (ARENA_ALIGN - 1)) & ~(uintptr_t)(ARENA_ALIGN - 1));
     /* Advisory: a kernel that declines leaves ordinary pages, and the
      * model is unchanged. */
-    (void)madvise(base, bytes, MADV_HUGEPAGE);
+    if (!sizes.split) {
+        (void)madvise(base, bytes, MADV_HUGEPAGE);
+    } else {
+        size_t context_bytes = (size_t)table_blocks(sizes) * BLOCK;
+        /* Preserve huge pages for the randomly accessed context table,
+         * but let the sparse calibration arena commit ordinary pages. */
+        (void)madvise(base, context_bytes, MADV_HUGEPAGE);
+#ifdef MADV_NOHUGEPAGE
+        (void)madvise(base + context_bytes, bytes - context_bytes, MADV_NOHUGEPAGE);
+#endif
+    }
 #else
     size_t len = bytes + 64;
     void *p = calloc(len, 1);

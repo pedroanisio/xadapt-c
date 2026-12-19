@@ -172,11 +172,13 @@ for this data class, not a guarantee of smaller output.
 
 ### Path records and structured text
 
-The encoder tries method 8, then 7, then 10, then the regular mid block
-methods. Only versions 92 and 93 permit the three specialized methods.
+The encoder tries the RECORD layout (methods 8 and 11), then 7, then 10,
+then the regular mid block methods. Only versions 92 and 93 permit these
+specialized methods.
 They are opt-in and experimental. New readers retain support for method 7
 and for streams from earlier releases. Builds from before the addition of
-methods 8 and 10 cannot read blocks using those methods.
+methods 8 and 10 cannot read blocks using those methods; method 11 also
+requires an updated decoder.
 
 Each candidate reuses the repeat scan, checks its layout before training
 and must beat raw storage including its internal header. A rejected candidate
@@ -224,6 +226,34 @@ Directory, stem and digest histories start empty. Method 8 uses 32 KiB
 of the scan for the index and 32 KiB for the number stream. The remaining
 192 KiB hold tokens.
 
+#### Method 11
+
+The framing, digest indexes, path tokens, and mid-model training are
+identical to method 8. Only the independently coded number lane differs.
+Each suffix has its own bit-length tree. After the implicit leading one,
+each lower bit uses a separate counter pair indexed by suffix and bit
+position, with a prior of eight observations of each outcome:
+`1 + floor(4094 * (ones + 8) / (zeros + ones + 16))`.
+For each repeated digest index, the lane first encodes an equality flag
+with its own counter pair (prior one per outcome). An equal size is copied
+from that index's first occurrence; a different size is coded normally.
+This preserves even inconsistent size metadata. All counts and the size
+index reset at every block.
+
+The encoder first requires the legacy method 8 layout to be eligible. It
+then completes both number lanes before training the path model, choosing
+method 11 only when its lane is shorter (method 8 on ties).
+The digest and token lanes are identical, including their predictor state,
+so the choice cannot increase the container length. The alternative number
+buffer and size history fit within the per-worker stack/headroom.
+
+Both split calibration tables retain all logical contexts but place their
+rows densely in first-use order. Initialization and updates are the same
+as before; only physical residency changes. The two uint16 index tables
+add 256 KiB to the conservative model-memory bound. Sparse rows are
+especially useful when the modeled path lane is much smaller than the
+raw input. Other profiles keep their original calibration layout.
+
 #### Method 10
 
 The header and lane lengths follow method 7. The binary section may be
@@ -242,5 +272,5 @@ It checks long matches byte for byte and declines exact short periods.
 At least one fifth of the block must be covered by the binary lane and
 the input bytes represented by copies and deltas. A nonempty binary lane
 must contain at least 256 bytes and reach seven bits of byte entropy.
-Telemetry reports record blocks, file-size stream bytes and field blocks
+Telemetry reports record blocks, method-11 blocks, file-size stream bytes and field blocks
 in addition to total split blocks and binary bytes.

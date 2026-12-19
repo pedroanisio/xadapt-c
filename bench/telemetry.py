@@ -563,6 +563,7 @@ def inspect_container(path: Path) -> dict[str, Any]:
             split_blocks=0,
             field_blocks=0,
             record_blocks=0,
+            record_number_blocks=0,
             record_number_bytes=0,
             split_binary_bytes=0,
             stored_observed_blocks=0,
@@ -587,20 +588,20 @@ def inspect_container(path: Path) -> dict[str, Any]:
                 if int.from_bytes(read(4), "little") != result["segments"]:
                     raise ValueError("inconsistent segment count")
                 table_seen = True
-            elif (method in (0, 1, 2, 6) or (method in (7, 8, 10) and version in SPLIT_VERSIONS)) and not table_seen:
+            elif (method in (0, 1, 2, 6) or (method in (7, 8, 10, 11) and version in SPLIT_VERSIONS)) and not table_seen:
                 block = read(8)
                 raw, payload = int.from_bytes(block[:4], "little"), int.from_bytes(block[4:], "little")
                 if not 0 < raw <= 262144 or not 0 < payload <= 262144 or source.tell() + payload > size:
                     raise ValueError("invalid block lengths")
                 result["payload_bytes"] += payload
                 total += raw
-                if method in (7, 8, 10):
-                    header_size = 12 if method == 8 else 8
+                if method in (7, 8, 10, 11):
+                    header_size = 12 if method in (8, 11) else 8
                     if not header_size < payload < raw:
                         raise ValueError("invalid split block length")
                     side = int.from_bytes(read(4), "little")
-                    numbers = int.from_bytes(read(4), "little") if method == 8 else 0
-                    if method == 8 and (numbers < 4 or side % 32):
+                    numbers = int.from_bytes(read(4), "little") if method in (8, 11) else 0
+                    if method in (8, 11) and (numbers < 4 or side % 32):
                         raise ValueError("invalid record lane lengths")
                     structure = int.from_bytes(read(4), "little")
                     coded = payload - header_size - side - numbers
@@ -611,9 +612,11 @@ def inspect_container(path: Path) -> dict[str, Any]:
                     if method == 10:
                         result["field_blocks"] += 1
                     result["split_binary_bytes"] += side
-                    if method == 8:
+                    if method in (8, 11):
                         result["record_blocks"] += 1
                         result["record_number_bytes"] += numbers
+                        if method == 11:
+                            result["record_number_blocks"] += 1
                     source.seek(payload - header_size, 1)
                 else:
                     # Method 6 is a modeled block under the sixteen-bit coder.

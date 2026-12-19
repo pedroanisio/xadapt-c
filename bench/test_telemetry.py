@@ -399,6 +399,20 @@ class TelemetryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "record lane"):
             telemetry.inspect_container(named)
 
+    def test_alternative_record_number_lane(self) -> None:
+        import base64
+        import hashlib
+        values = [base64.urlsafe_b64encode(hashlib.sha256(str(i).encode()).digest())[:-1]
+                  for i in range(160)]
+        raw = b"".join(b"pkg/%04d.py,sha256=" % i + values[i % 160] +
+                       b",%d\r\n" % ((i % 160) * 100 + 42) for i in range(640))
+        named = self.root / "record-new.adpt"
+        subprocess.run([str(CADAPT), "encode", "-", "-3", "--transform", "split",
+                        "-o", str(named)], check=True, capture_output=True, input=raw)
+        row = telemetry.inspect_container(named)
+        self.assertEqual((row["record_blocks"], row["record_number_blocks"]), (1, 1))
+        self.assertEqual(row["split_binary_bytes"], 160 * 32)
+
     def test_profiles_and_segment_framing(self) -> None:
         """Every profile the CLI writes is read back by profile, not by a
         version number: a container written to a file carries metadata, so its

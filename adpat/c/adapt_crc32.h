@@ -113,6 +113,7 @@ static inline adapt_status parse_block_header(const uint8_t *header, uint8_t *me
     }
     switch (m) {
         case METHOD_FIELDS:
+        case METHOD_RECORD_NUMBERS:
         case METHOD_RECORD:
         case METHOD_SPLIT:
         case METHOD_MODELED:
@@ -368,7 +369,7 @@ static inline adapt_status counter_end(const segment_counter *c, adapt_error *er
  * the precise coder — rather than a marker's. */
 static inline int method_is_block(uint8_t method) {
     return method <= METHOD_STORED_SKIPPED || method == METHOD_MODELED_PRECISE || method == METHOD_SPLIT || method == METHOD_RECORD ||
-           method == METHOD_FIELDS;
+           method == METHOD_FIELDS || method == METHOD_RECORD_NUMBERS;
 }
 
 typedef struct block_decoder {
@@ -384,9 +385,10 @@ static inline adapt_status decode_block(block_decoder *d, uint8_t method, size_t
             if (!d->m->split) return fail(error, ADAPT_ERROR_BAD_METHOD, method, 0);
             if (!fields_decode(d->m, raw, payload, payload_len, out)) return fail(error, ADAPT_ERROR_BAD_BLOCK, 0, 0);
             break;
+        case METHOD_RECORD_NUMBERS:
         case METHOD_RECORD:
             if (!d->m->split) return fail(error, ADAPT_ERROR_BAD_METHOD, method, 0);
-            if (!record_decode(d->m, raw, payload, payload_len, out)) return fail(error, ADAPT_ERROR_BAD_BLOCK, 0, 0);
+            if (!record_decode(d->m, raw, payload, payload_len, out, method == METHOD_RECORD_NUMBERS)) return fail(error, ADAPT_ERROR_BAD_BLOCK, 0, 0);
             break;
         case METHOD_SPLIT:
             if (!d->m->split) return fail(error, ADAPT_ERROR_BAD_METHOD, method, 0);

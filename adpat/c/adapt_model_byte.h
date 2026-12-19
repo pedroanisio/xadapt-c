@@ -298,10 +298,8 @@ static inline void prefetch_byte(model *m, uint8_t b, int fast, int now) {
             w3 = (row3 + 1) * (size_t)ARBITER_STRIDE(0, m->max);
             w4 = (row4 + 1) * (size_t)ARBITER_STRIDE(0, m->max);
         }
-        ADAPT_PREFETCH(m->apm[((size_t)b << 8 | 1) & (APM_CONTEXTS - 1)]);
-        ADAPT_PREFETCH((const char *)m->apm[((size_t)b << 8 | 1) & (APM_CONTEXTS - 1)] + 64);
-        ADAPT_PREFETCH(m->apm2[(row2 | 1) & m->apm2_mask]);
-        ADAPT_PREFETCH((const char *)m->apm2[(row2 | 1) & m->apm2_mask] + 64);
+        calibration_prefetch(m, ((size_t)b << 8 | 1) & (APM_CONTEXTS - 1),
+                             (row2 | 1) & m->apm2_mask);
         for (k = 0; !m->mid && k < (size_t)ARBITER_STRIDE(0, m->max) * sizeof(int32_t); k += 64) {
             ADAPT_PREFETCH((const char *)(m->weights3 + w3) + k);
             ADAPT_PREFETCH((const char *)(m->weights4 + w4) + k);

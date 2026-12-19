@@ -876,10 +876,12 @@ static size_t fields_encode(model *m, const uint8_t *block, size_t n, uint32_t *
 
 /* Sorted path,sha256=...,size records. Reuse scan for the digest index,
  * number stream and path tokens. Declining a block never trains the model. */
-static size_t record_encode(model *m, const uint8_t *block, size_t n, uint32_t *scan, uint8_t *payload) {
+static size_t record_encode(model *m, const uint8_t *block, size_t n, uint32_t *scan, uint8_t *payload, uint8_t *method) {
     enum { RECORD_SLOTS = 8192, NUMBER_BYTES = 32768 };
     record_tree tree = {{0}};
-    arith_enc nums;
+    record_numbers number_state;
+    arith_enc nums, alternative;
+    uint8_t alt_numbers[NUMBER_BYTES];
     uint8_t *numbers = (uint8_t *)(scan + RECORD_SLOTS), *tokens = numbers + NUMBER_BYTES;
     const size_t cap = (SCAN_SLOTS - RECORD_SLOTS) * sizeof(*scan) - NUMBER_BYTES;
     uint8_t *side = payload + RECORD_HEADER;
@@ -889,13 +891,16 @@ static size_t record_encode(model *m, const uint8_t *block, size_t n, uint32_t *
     size_t extension = 0, extlen = 0;
     int precise;
     if (n < 4096 || !memchr(block, '\n', 1024)) return 0;
+    record_numbers_init(&number_state);
     memset(scan, 0, RECORD_SLOTS * sizeof(*scan));
     arith_enc_init(&nums, numbers, NUMBER_BYTES);
+    arith_enc_init(&alternative, alt_numbers, NUMBER_BYTES);
     while (i < n) {
         const uint8_t *nl = memchr(block + i, '\n', n - i);
         size_t end = nl ? (size_t)(nl - block) + 1 : n;
         size_t start = i, comma = i, stop, stem, width, ref = 0;
         unsigned type = 0, suffix = 0;
+        uint32_t size = 0;
         if (end - i > 1024 || len + (end - i) + 6 > cap) return 0;
         while (comma < end && block[comma] >= 32 && block[comma] != ',') {
             if (block[comma] == '/') start = comma + 1;
@@ -906,7 +911,6 @@ static size_t record_encode(model *m, const uint8_t *block, size_t n, uint32_t *
         if (end - comma != 4 || block[comma + 1] != ',') {
             uint8_t value[32];
             unsigned kind;
-            uint32_t size = 0;
             size_t slot;
             if (end - comma < 55 || block[comma + 51] != ',' ||
                 split_field(block + comma + 1, 50, value, &kind) != 50 ||
@@ -980,6 +984,7 @@ static size_t record_encode(model *m, const uint8_t *block, size_t n, uint32_t *
         memcpy(tokens + len, block + start, stop - start);
         len += stop - start;
         tokens[len++] = (uint8_t)(RECORD_END + 3 * suffix + type);
+        if (type) record_numbers_put(&number_state, &alternative, suffix, type, (type == 2 ? ref : used - 32) / 32, size);
         if (type == 2) {
             tokens[len++] = (uint8_t)(ref / 32);
             tokens[len++] = (uint8_t)(ref / 8192);
@@ -997,8 +1002,21 @@ fragment:
         i = end;
     }
     sizes = arith_enc_finish(&nums);
+    /* Preserve legacy RECORD eligibility exactly. A newly accepted
+     * layout could otherwise displace a smaller fallback method. */
     if (nums.overflow || used < 512 || used < n / 16 || RECORD_HEADER + used + sizes + len >= n ||
         entropy_256(side, used) < 7 * 256) return 0;
+    {
+        size_t alt_sizes = arith_enc_finish(&alternative);
+        /* Both number coders see the same rows and neither trains the
+         * path model. Select the shorter complete lane, legacy on ties. */
+        *method = METHOD_RECORD;
+        if (!alternative.overflow && alt_sizes < sizes) {
+            numbers = alt_numbers;
+            sizes = alt_sizes;
+            *method = METHOD_RECORD_NUMBERS;
+        }
+    }
     bmp_store32(payload, (uint32_t)used);
     bmp_store32(payload + 4, (uint32_t)sizes);
     bmp_store32(payload + 8, (uint32_t)len);
@@ -1082,8 +1100,8 @@ static size_t frame_block(model *m, adapt_sizes sizes, uint8_t *block, size_t n,
     } else if (sizes.x86) {
         x86_forward(block, n);
     }
-    if (sizes.split && (payload_len = record_encode(m, block, n, scan, framed + ADAPT_BLOCK_HEADER_BYTES)) != 0) {
-        method = METHOD_RECORD;
+    if (sizes.split && (payload_len = record_encode(m, block, n, scan, framed + ADAPT_BLOCK_HEADER_BYTES, &method)) != 0) {
+        /* record_encode selected the shorter number lane. */
     } else if (sizes.split && (payload_len = split_encode(m, block, n, scan, framed + ADAPT_BLOCK_HEADER_BYTES)) != 0) {
         method = METHOD_SPLIT;
     } else if (sizes.split && (payload_len = fields_encode(m, block, n, scan, framed + ADAPT_BLOCK_HEADER_BYTES)) != 0) {

@@ -544,6 +544,12 @@
     "bench/probe_util.h": {
       "classification": "production"
     },
+    "bench/record_bench.py": {
+      "classification": "production"
+    },
+    "bench/record_corpus.json": {
+      "classification": "production"
+    },
     "bench/redundancy_probe.c": {
       "classification": "production"
     },

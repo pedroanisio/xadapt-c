@@ -12,6 +12,22 @@
  * coder the same in 1..=65535 is left in model.p16. The body, with the
  * profile a constant; predict() and predict_fast() below are its two
  * instantiations, each compiled per instruction set. */
+/* Dense backing rows are allocated in first-use order. Every logical
+ * row still has the same initial values and independent training.
+ * Index zero is unassigned until the very last row is assigned: the
+ * 65536th index wraps to zero, and from then on it is the only zero. */
+static inline size_t apm_dense(uint16_t (*table)[APM_BUCKETS], uint16_t *index,
+                               size_t *used, const uint16_t initial[APM_BUCKETS], size_t ctx) {
+    unsigned entry = index[ctx];
+    size_t row;
+    if (entry) return entry - 1u;
+    if (*used == APM_CONTEXTS) return APM_CONTEXTS - 1u;
+    row = (*used)++;
+    index[ctx] = (uint16_t)(row + 1);
+    memcpy(table[row], initial, sizeof(table[row]));
+    return row;
+}
+
 static inline ADAPT_ALWAYS_INLINE uint32_t predict_impl(model *m, const int fast, const int max, const int v3, const int m2) {
     size_t node = m->node & (BLOCK - 1);
     const int16_t *st = m->stretch;
@@ -184,6 +200,7 @@ estimate:
     j = ((size_t)s >> 7) & 31;
     w = s & 127;
     ctx = (((size_t)(m->c8 & 0xFF) << 8) | m->c0) & (APM_CONTEXTS - 1);
+    if (m->split) ctx = apm_dense(m->apm, m->apm_index, &m->apm_used, m->apm_initial, ctx);
     m->apm_ctx = ctx;
     m->apm_j = j;
     row = m->apm[ctx];
@@ -191,6 +208,7 @@ estimate:
     b = row[j + 1];
     {
         size_t ctx2 = (m->apm2_row | m->c0) & m->apm2_mask;
+        if (m->split) ctx2 = apm_dense(m->apm2, m->apm2_index, &m->apm2_used, m->apm_initial, ctx2);
         const uint16_t *row2 = m->apm2[ctx2];
         /* each stage's interpolation in the sixteen bits of its cells,
          * before the shift to twelve */
@@ -328,10 +346,8 @@ static inline ADAPT_ALWAYS_INLINE void update_impl(model *m, uint32_t bit, const
             }
             ADAPT_PREFETCH(w1 + k);
         }
-        ADAPT_PREFETCH(m->apm[(((size_t)(m->c8 & 0xFF) << 8) | c0n) & (APM_CONTEXTS - 1)]);
-        ADAPT_PREFETCH((const char *)m->apm[(((size_t)(m->c8 & 0xFF) << 8) | c0n) & (APM_CONTEXTS - 1)] + 64);
-        ADAPT_PREFETCH(m->apm2[(m->apm2_row | c0n) & m->apm2_mask]);
-        ADAPT_PREFETCH((const char *)m->apm2[(m->apm2_row | c0n) & m->apm2_mask] + 64);
+        calibration_prefetch(m, (((size_t)(m->c8 & 0xFF) << 8) | c0n) & (APM_CONTEXTS - 1),
+                             (m->apm2_row | c0n) & m->apm2_mask);
     }
     /* arbiters */
     if (m2) {

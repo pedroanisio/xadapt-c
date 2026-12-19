@@ -208,11 +208,17 @@ static inline model *model_new_policy(adapt_sizes sizes, int legacy_model2) {
     for (j = 0; j < APM_BUCKETS; j++) {
         apm_row[j] = (uint16_t)(squash(((int32_t)j - 16) * 128) * 16);
     }
-    for (i = 0; !m->fast && i < APM_CONTEXTS; i++) {
-        memcpy(m->apm[i], apm_row, sizeof(apm_row));
-    }
-    for (i = 0; !m->fast && i < APM2_CONTEXTS(m->max, m->compact); i++) {
-        memcpy(m->apm2[i], apm_row, sizeof(apm_row));
+    if (m->split) {
+        /* Defer physical writes and assign backing rows on first use.
+         * The arena and both indexes start zero. */
+        memcpy(m->apm_initial, apm_row, sizeof(apm_row));
+    } else {
+        for (i = 0; !m->fast && i < APM_CONTEXTS; i++) {
+            memcpy(m->apm[i], apm_row, sizeof(apm_row));
+        }
+        for (i = 0; !m->fast && i < APM2_CONTEXTS(m->max, m->compact); i++) {
+            memcpy(m->apm2[i], apm_row, sizeof(apm_row));
+        }
     }
     m->pmix = 2048;
     m->pmix2 = 2048;

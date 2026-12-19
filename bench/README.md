@@ -94,3 +94,26 @@ gain. Compare verified outputs on the same inputs and account for metadata,
 search work, model memory and initialization. Keep measurement records separate
 from source and promote only reviewed, self-contained evidence into release
 documentation or machine-readable regression definitions.
+
+### Paired RECORD benchmark
+
+On Linux, compare two builds on the exact 15 original and 15 held-out
+wheel RECORD manifests (pinned sizes and SHA-256 in `record_corpus.json`).
+The input directory may be a matching Python site-packages directory or
+a directory containing the RECORD bytes named by package. A mismatch is
+an error; the script never silently substitutes another installed version.
+
+```sh
+python3 bench/record_bench.py --baseline /path/to/baseline/cadapt \
+  --candidate adpat/c/build/cadapt --baseline-profile split \
+  --records-dir /path/to/site-packages --repeats 5 --out record-results.csv
+```
+
+Use `--baseline-profile default` to compare against the pre-split default
+profile instead of holding `-3 --transform split` fixed. Both binaries
+should use the same compiler and flags. Timings alternate pair order,
+verify every restoration, and measure user plus system CPU seconds and
+peak RSS (KiB) via a small wait4 launcher. A summary sums per-file median
+times, identical archive sizes and the largest peak RSS. The full CSV
+preserves each run, input hash and archive hash. Shared-host timings are
+relative observations, not the locked reference-host throughput floor.
