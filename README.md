@@ -24,7 +24,7 @@ using the codec. `CC`, `CFLAGS` and `CPPFLAGS` select the compiler and build fla
 
 Platform tarballs contain the install layout above; source tarballs require
 a build. Check downloads against the release's SHA256SUMS before installation. See the
-[release notes](docs/release-notes/0.12.0.md) for tarball installation and
+[release notes](docs/release-notes/0.14.0.md) for tarball installation and
 [SUPPORT.md](SUPPORT.md) for platform and compatibility policy.
 
 ## Compress and restore
@@ -220,7 +220,7 @@ dated LTCB comparisons and their reproduction tools.
 
 - [Product constraints](docs/CONSTRAINTS.md) and [engineering contracts](LOCKS.md).
 - [Predictor synchronization and accounting](docs/MODEL.md).
-- [Release notes](docs/release-notes/0.12.0.md) and [changelog](CHANGELOG.md).
+- [Release notes](docs/release-notes/0.14.0.md) and [changelog](CHANGELOG.md).
 - [Security policy](SECURITY.md) and [support](SUPPORT.md).
 
 adapt is distributed under the [MIT license](LICENSE). Source attribution and

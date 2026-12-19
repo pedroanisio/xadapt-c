@@ -25,7 +25,10 @@ never larger than under them. Versions 19–85 keep the 12-bit coder alone.
 Integer rounding, update order, context hashes and policy bits are format
 semantics. The baseline and accelerated instruction paths, compilers and
 worker schedules must agree byte for byte for identical requested segmentation. No external learned dictionary or
-language model is required to decode.
+language model is required to decode. The one data the codec itself carries is the
+2,548-byte path-token sequence that split RECORD methods 12 (cold-prior flag) and 13
+observe on a fresh predictor; it is part of those methods' format (`FMT-2` in
+[docs/CONSTRAINTS.md](docs/CONSTRAINTS.md)).
 
 ## Model selection and allocation
 

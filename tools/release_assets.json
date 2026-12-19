@@ -607,6 +607,9 @@
     "docs/release-notes/0.12.0.md": {
       "classification": "documentation"
     },
+    "docs/release-notes/0.14.0.md": {
+      "classification": "documentation"
+    },
     "docs/release-pipeline.md": {
       "classification": "documentation"
     },

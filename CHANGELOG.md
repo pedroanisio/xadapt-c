@@ -1,21 +1,60 @@
 # Changelog
 
 Release changes, compatibility breaks and security fixes. Installation and
-migration instructions are in the [release notes](docs/release-notes/0.12.0.md).
+migration instructions are in the [release notes](docs/release-notes/0.14.0.md).
 
 ## [Unreleased]
 
-## [0.14.0] — 2026-12-18
+## [0.14.0] — 2026-12-19
 
-Development build. The decoder supports container versions 19 to 93,
-excluding 55, 59, 60, 73 and 74. Rebuild C callers with the new header
-for the appended `adapt_sizes.split` field.
+The decoder supports container versions 19 to 93, excluding 55, 59, 60, 73
+and 74. Files written by 0.12.0 and 0.13.0 decode unchanged. The opt-in
+`--transform split` writes versions 92 and 93, which earlier releases cannot
+decode; a build of the development tree that reported 0.14.0 before this
+release cannot read split blocks of methods 11, 12 or 13. Rebuild C callers
+with the new header for the appended `adapt_sizes.split` field.
 
-- Add opt-in `--transform split` for digest-heavy data (versions 92 and
-  93). The earlier profiles retain their existing formats.
-- Remove unused mixer and calibration tables from mid and fast.
-- Count trial output without allocating a buffer for each candidate and
-  stop losing arithmetic trials early.
+### Added
+
+- `--transform split` for digest-heavy data such as Python wheel RECORD
+  manifests (versions 92 and 93, mid model). A split block is coded as
+  implicit cache rows (method 12), a RECORD layout (methods 8, 11 and 13),
+  local digest references (method 7) or typed fields with UUIDs, decimal
+  deltas and checked block references (method 10), and otherwise as a
+  regular mid block. The earlier profiles keep their formats.
+- Method 11 codes a RECORD block's file sizes per path suffix and copies the
+  size of a repeated digest; the encoder takes it only when it is shorter
+  than method 8.
+- Method 12 omits each empty Python cache row
+  (`dir/__pycache__/stem.cpython-TAG.pyc,,`) whose source row is in the same
+  block, and the decoder derives it again.
+- Method 13, and method 12's cold-prior flag, start the first RECORD block of
+  a fresh predictor on a fixed 2,548-byte path-token sequence compiled into
+  the codec. `FMT-2` in [docs/CONSTRAINTS.md](docs/CONSTRAINTS.md) records
+  this one exception to its rule against shared knowledge.
+- `bench/record_bench.py` and `bench/record_gate.py` compare two builds on
+  pinned RECORD manifests and gate a promotion; telemetry reports the split
+  methods.
+
+### Changed
+
+- The mid and fast models omit the arbiter and calibration tables they never
+  use, so they declare and take less memory.
+- First-block trials count arithmetic-coded bytes without an output buffer
+  and stop a candidate once it cannot win. Containers are unchanged.
+- Split calibration rows are allocated densely in first-use order; the split
+  model's memory bound grows by 256 KiB for their index tables and by its
+  RECORD pair workspace.
+- The mid predictor has its own dispatch, RECORD alias lookup is hashed, and
+  split decoding skips the speculative hashes of unknown bytes. Containers
+  are unchanged.
+
+### Fixed
+
+- The corpus fetcher falls back to a checksum-pinned Canterbury mirror when
+  the primary host fails in transport; a checksum mismatch never retries.
+- The allocation probe reads Darwin stat timestamps on macOS with nanosecond
+  precision.
 
 ## [0.13.0] — 2026-11-18
 
