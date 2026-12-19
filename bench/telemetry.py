@@ -564,6 +564,9 @@ def inspect_container(path: Path) -> dict[str, Any]:
             field_blocks=0,
             record_blocks=0,
             record_number_blocks=0,
+            record_pair_blocks=0,
+            record_pair_omitted_bytes=0,
+            record_warm_blocks=0,
             record_number_bytes=0,
             split_binary_bytes=0,
             stored_observed_blocks=0,
@@ -588,15 +591,46 @@ def inspect_container(path: Path) -> dict[str, Any]:
                 if int.from_bytes(read(4), "little") != result["segments"]:
                     raise ValueError("inconsistent segment count")
                 table_seen = True
-            elif (method in (0, 1, 2, 6) or (method in (7, 8, 10, 11) and version in SPLIT_VERSIONS)) and not table_seen:
+            elif (method in (0, 1, 2, 6) or (method in (7, 8, 10, 11, 12, 13) and version in SPLIT_VERSIONS)) and not table_seen:
                 block = read(8)
                 raw, payload = int.from_bytes(block[:4], "little"), int.from_bytes(block[4:], "little")
                 if not 0 < raw <= 262144 or not 0 < payload <= 262144 or source.tell() + payload > size:
                     raise ValueError("invalid block lengths")
                 result["payload_bytes"] += payload
                 total += raw
-                if method in (7, 8, 10, 11):
-                    header_size = 12 if method in (8, 11) else 8
+                if method in (7, 8, 10, 11, 12, 13):
+                    # Method 12 wraps an inner method 8/11 RECORD lane.
+                    outer = 0
+                    lane_raw = raw
+                    if method == 13:
+                        if payload <= 13:
+                            raise ValueError("invalid record warm header")
+                        method = read(1)[0]
+                        if method not in (8, 11):
+                            raise ValueError("invalid record warm header")
+                        outer = 1
+                        result["record_warm_blocks"] += 1
+                    elif method == 12:
+                        if payload <= 8:
+                            raise ValueError("invalid record pair header")
+                        pair = read(8)
+                        lane_raw = int.from_bytes(pair[:4], "little")
+                        bits = int.from_bytes(pair[4:6], "little")
+                        taglen, inner = pair[6:]
+                        warm, inner = inner >> 7, inner & 127
+                        outer = 8 + taglen + (bits + 7) // 8
+                        if not (0 < lane_raw < raw and 0 < taglen <= 8 and inner in (8, 11)
+                                and outer + 12 < payload):
+                            raise ValueError("invalid record pair header")
+                        tag = read(taglen)
+                        mask = read((bits + 7) // 8)
+                        if not tag.isdigit() or (bits % 8 and mask[-1] >> (bits % 8)):
+                            raise ValueError("invalid record pair metadata")
+                        method = inner
+                        result["record_pair_blocks"] += 1
+                        result["record_warm_blocks"] += warm
+                        result["record_pair_omitted_bytes"] += raw - lane_raw
+                    header_size = outer + (12 if method in (8, 11) else 8)
                     if not header_size < payload < raw:
                         raise ValueError("invalid split block length")
                     side = int.from_bytes(read(4), "little")
@@ -605,7 +639,7 @@ def inspect_container(path: Path) -> dict[str, Any]:
                         raise ValueError("invalid record lane lengths")
                     structure = int.from_bytes(read(4), "little")
                     coded = payload - header_size - side - numbers
-                    if not ((side or method == 10) and side % 16 == 0 and 0 < coded <= structure < raw
+                    if not ((side or method == 10) and side % 16 == 0 and 0 < coded <= structure < lane_raw
                             and (coded == structure or coded >= 4)):
                         raise ValueError("invalid split lane lengths")
                     result["split_blocks"] += 1

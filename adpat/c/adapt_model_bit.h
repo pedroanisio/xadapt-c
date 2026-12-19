@@ -475,8 +475,11 @@ static inline ADAPT_ALWAYS_INLINE void update_impl(model *m, uint32_t bit, const
         start_byte(m, fast);
         return;
     }
-    if (!fast) {
-        /* Ahead of the claims at each boundary — every one a random line
+    if (!fast && (!m->split || m->coding_known)) {
+        /* Split decoding concentrates on compact, mostly hot token
+         * streams. Computing both speculative hash sets costs more
+         * than it saves there. Known-byte encoding keeps its plans.
+         * Ahead of the claims at each boundary — every one a random line
          * of the table — the lines are brought in early. When the byte is
          * known, the twenty exact lines of the second nibble go out over
          * bits 1 and 2 and the next byte's over bits 5 and 6, ten at a

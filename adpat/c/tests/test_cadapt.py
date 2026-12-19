@@ -278,6 +278,74 @@ class SplitTest(CodecTest):
                          "f2d01ced6111ad8378da42cfe09bf017c80e159d24610176b4f6fc7374f304b0")
         self.assertEqual(self.run_codec("decode", "-", data=packed.stdout).stdout, raw)
 
+    def test_record_implicit_cache_rows(self):
+        import base64
+        rng = random.Random(1719)
+        for partial in (False, True):
+            rows = []
+            for i in range(400):
+                dir = (b"pkg/" if i % 2 else b"pkg/sub/")
+                stem = b"item.%04d" % i
+                values = base64.urlsafe_b64encode(rng.randbytes(32))[:-1]
+                rows.append(dir + stem + b".py,sha256=" + values + b",%d\r\n" % i)
+                if not partial or i % 9:
+                    rows.append(dir + b"__pycache__/" + stem + b".cpython-315.pyc,,\r\n")
+                if i % 23 == 0:
+                    rows.append(dir + b"__pycache__/" + stem + b".cpython-316.pyc,,\r\n")
+            # Unpaired cache rows and non-cache rows must survive unchanged.
+            rows += [b"pkg/__pycache__/orphan.cpython-315.pyc,,\r\n",
+                     b"pkg/other.pyc,,\r\n", b"root.py,,\r\n"]
+            raw = b"".join(sorted(rows, key=lambda r: r.split(b",", 1)[0]))
+            result = self.run_codec("encode", "-", "-3", "--transform", "split", data=raw)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout[8], 12)
+            self.assertEqual(result.stdout[24], 139)  # warm inner method 11
+            self.assertEqual(hashlib.sha256(result.stdout).hexdigest(),
+                             "3a57011d420ff7a7521bc14f4e49116e8a1525b33fdd343440caf8b22bac66f9" if partial else
+                             "2b19805623d4b1b6382851b5b90fa30d86d4ec036652f15e2ab3fe78a07ec07c")
+            self.assertEqual(self.run_codec("decode", "-", data=result.stdout).stdout, raw)
+            # Reject corrupt header, tag, count and inner method.
+            for offset, value in ((17, 0), (20, 255), (22, 255), (23, 0), (24, 7), (25, 255)):
+                damaged = bytearray(result.stdout)
+                damaged[offset] = value
+                if damaged != result.stdout:
+                    self.assert_failure(self.run_codec("decode", "-", data=damaged))
+            # Input order is part of the lossless contract; no implicit
+            # sorting when the source isn't sorted or has duplicate paths.
+            for bad in (raw + rows[0], b"".join(reversed(sorted(rows)))):
+                packed = self.run_codec("encode", "-", "-3", "--transform", "split", data=bad)
+                self.assertEqual(packed.returncode, 0, packed.stderr)
+                self.assertNotEqual(packed.stdout[8], 12)
+                self.assertEqual(self.run_codec("decode", "-", data=packed.stdout).stdout, bad)
+
+    def test_record_cold_prior(self):
+        import base64
+        rng = random.Random(3091)
+        raw = b"".join(
+            b"pkg/module_%04d_long_description_%04d.pyi,sha256=" % (i, i * 3) +
+            base64.urlsafe_b64encode(rng.randbytes(32))[:-1] + b",%d\r\n" % (i + 10)
+            for i in range(640))
+        packed = self.run_codec("encode", "-", "-3", "--transform", "split", data=raw)
+        self.assertEqual(packed.returncode, 0, packed.stderr)
+        self.assertEqual(packed.stdout[8], 13)
+        self.assertIn(packed.stdout[17], (8, 11))
+        self.assertEqual(hashlib.sha256(packed.stdout).hexdigest(),
+                         "5edd182ed0fe30a659096a9253aee01331a13c5e6acd4653979ff54191d40d64")
+        self.assertEqual(self.run_codec("decode", "-", data=packed.stdout).stdout, raw)
+        other = self.run_codec("encode", "-", "-3", "--transform", "split", data=raw)
+        self.assertEqual(packed.stdout, other.stdout)
+        for offset, value in ((8, 11), (17, 12), (17, 255)):
+            damaged = bytearray(packed.stdout)
+            damaged[offset] = value
+            self.assert_failure(self.run_codec("decode", "-", data=damaged))
+        # Large unsorted and small blocks keep the original RECORD grammar.
+        for untrained in (raw[:raw.index(b"\r\n", 5000) + 2],
+                          b"".join(reversed(raw.splitlines(keepends=True)))):
+            encoded = self.run_codec("encode", "-", "-3", "--transform", "split", data=untrained)
+            self.assertEqual(encoded.returncode, 0, encoded.stderr)
+            self.assertIn(encoded.stdout[8], (8, 11))
+            self.assertEqual(self.run_codec("decode", "-", data=encoded.stdout).stdout, untrained)
+
     def test_field_lanes(self):
         import uuid
         rng = random.Random(709)

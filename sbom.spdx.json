@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "adapt-0.14.0",
-  "documentNamespace": "urn:uuid:1498b022-c679-5d97-bfad-d80773086e46",
+  "documentNamespace": "urn:uuid:61572ee9-31a8-51dc-97ba-1cf20bc3cf4f",
   "creationInfo": {
-    "created": "2026-12-19T22:07:08Z",
+    "created": "2026-12-19T23:03:03Z",
     "creators": [
       "Tool: tools/provenance.py",
       "Person: Pedro Anisio de Luna e Silva"
@@ -22,7 +22,7 @@
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": true,
       "packageVerificationCode": {
-        "packageVerificationCodeValue": "3557b20a9d2e573f36e378f81fc6d668c6067b41"
+        "packageVerificationCodeValue": "1cb7387fdc9de618f2af0540c6f0c5050cd22d90"
       },
       "hasFiles": [
         "SPDXRef-File-adapt-h",
@@ -260,11 +260,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "a39f1fad0d3ca1eb6be5ec69602519b6fdbabe73"
+          "checksumValue": "8d0f683d82b8027de021219e132610c25f5f9de5"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "2393420e6090096172f091d89d483731d7b95bed107ba35abdf515c0f2cdfaaf"
+          "checksumValue": "b9a2835bbd70d5bf4586dd763c11970a71077751d777098f6345ee59741e3cb4"
         }
       ],
       "licenseConcluded": "MIT",
@@ -282,11 +282,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "b56a31da8ce4f75969af99d4da06c2a701e1847f"
+          "checksumValue": "5877844b14e2df7e94c2f94d707358d140c08205"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "432289fd7f77b36b47c5c10f60ddd6ebfc6a8aaff7de1ea9629f70dfeef0b9df"
+          "checksumValue": "fca8d0ff9f3d151b49a8e26f740bce23d9ed9a348b640f61d0aa8edf1e7e8c36"
         }
       ],
       "licenseConcluded": "MIT",
@@ -326,11 +326,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "d31ea890577ece59456156956a8986ce805d30b1"
+          "checksumValue": "535de928bde28d58e8ac81074baac69fb926b22c"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "3c8f3aafcda02d879bd9c66af394f14bc4223e9fb5c28ec4503711ad6a31f079"
+          "checksumValue": "c17de4c3f1a5d666e07fb118cc8ce377e4b0ef4e64e311bc49b1f63359546776"
         }
       ],
       "licenseConcluded": "MIT",
@@ -370,11 +370,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "b84ff8337f23df59bf543305a19d8b5527df8a45"
+          "checksumValue": "fe5367e68d8ef2b0091ddb6e19bb682d8eeec29d"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "16b8069fc0a54d970d1beadba44e9e78294ef64a0891c7520e3ff1d9bb8189c9"
+          "checksumValue": "a680e4e3c927a726975a7bed667dd76d71377a2a9b460a4cbafac55871d23a4a"
         }
       ],
       "licenseConcluded": "MIT",
@@ -458,11 +458,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "80bbb7e7e236982e1a376d58a312862531689d0b"
+          "checksumValue": "baa562f9213980479d900b3c01b8a9fd6c13ac7b"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "78214614df9a91dbe39535f6440d335306e4d98dc1dd8216f8762ee7bb501a1e"
+          "checksumValue": "492b8e4b693eb6866d1d8611aad4fe1b07898a08ab85cc378804e9362d00a812"
         }
       ],
       "licenseConcluded": "MIT",

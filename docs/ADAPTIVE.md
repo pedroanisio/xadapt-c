@@ -172,13 +172,13 @@ for this data class, not a guarantee of smaller output.
 
 ### Path records and structured text
 
-The encoder tries the RECORD layout (methods 8 and 11), then 7, then 10,
+The encoder tries implicit cache rows (method 12), the RECORD layout (methods 8, 11 and 13), then 7, then 10,
 then the regular mid block methods. Only versions 92 and 93 permit these
 specialized methods.
 They are opt-in and experimental. New readers retain support for method 7
 and for streams from earlier releases. Builds from before the addition of
 methods 8 and 10 cannot read blocks using those methods; method 11 also
-requires an updated decoder.
+requires an updated decoder. Methods 12 and 13 likewise require an updated reader.
 
 Each candidate reuses the repeat scan, checks its layout before training
 and must beat raw storage including its internal header. A rejected candidate
@@ -257,8 +257,59 @@ raw input. Other profiles keep their original calibration layout.
 The mid predictor has its own compile-time dispatch in both scalar and
 x86-64-v3 paths; unused arbiter keys are not computed. RECORD alias lookup
 uses a hashed index over the same 256-entry ring (newest exact stem
-first), not a linear scan. Neither changes the coded bytes or the format.
+first), not a linear scan. SHA-256 Base64url fields convert in groups,
+with the same alphabet and canonical tail checks. Split decoding omits
+the two speculative hash sets for unknown bytes, while known-byte
+encoding keeps its prefetch plans. These optimizations do not change
+the coded bytes or the format.
 
+
+#### Method 12
+
+An optional reversible transform for complete CRLF RECORD blocks with
+unique paths in ascending byte order. It recognizes empty Python cache
+entries of the form `dir/__pycache__/stem.cpython-TAG.pyc,,\r\n` only
+when the corresponding `dir/stem.py` digest row is present in the same
+block. TAG is a nonempty, one-to-eight digit tag observed in the input.
+At least 24 exact pairs are required. Orphan rows, other cache tags and
+unpaired source rows are retained; unsorted, duplicate-path or fragmented
+blocks fall back to the ordinary RECORD layout.
+
+The wrapper contains a little-endian uint32 compact raw length, uint16
+source-mask bit count (zero means every eligible source is paired),
+uint8 tag length, uint8 inner method (8 or 11, high bit signals a cold prior), the tag bytes, the optional
+least-significant-bit-first bitmap, then the ordinary RECORD payload.
+Unused bitmap bits must be zero. The current writer uses method 11 for the
+inner block, avoiding the redundant legacy number-coder pass. Only the
+inner path tokens train the model. The decoder reconstructs the derived
+rows, sorts by bytewise path and merges them with the retained rows;
+it rejects duplicate paths, invalid length, malformed metadata or
+inconsistent mask counts. The full original bytes are protected by the
+container checksum. References and the tag reset at each block.
+
+Temporary arrays are bounded by the 256 KiB block size and an 8192-row
+limit, within the existing per-worker headroom. No external files or
+interpreter version are consulted. The eligibility threshold is a
+heuristic, not a guarantee of a smaller archive than methods 8 or 11.
+
+#### Method 13 and the optional cold prior in method 12
+
+The first RECORD block of a fresh predictor can observe a frozen,
+2548-byte artificial path-token sequence before encoding or decoding
+the normal token lane. The sequence uses generic programming vocabulary
+and invented paths, not the benchmark inputs. It is part of the wire
+format (SHA-256 `bd70118dcfb14393b2e29fddeefb0f7558b0f03d58b8911540ff1008a8d18969`) and must never be modified in place. The numeric/digest lanes
+are unchanged. Method 13 starts with a single inner-method byte (8 or
+11), followed by that method's payload. The writer uses method 11 for
+new warmed layouts, without a second legacy number-coder pass. The high bit of method 12's
+inner-method byte signals the same prior. Both forms reject a nonfresh
+predictor. Methods 8/11 retain their original training and byte format.
+
+The writer applies this prior to method 12 only on original blocks of
+at least 32 KiB and to ordinary RECORD blocks only when at least 32 KiB,
+the recognized paths are strictly ascending, and the path token lane is
+at least 8192 bytes. This bounds the amortized cold-training cost;
+the decoder uses the explicit wire flags, never the writer's heuristic.
 
 #### Method 10
 
@@ -278,5 +329,5 @@ It checks long matches byte for byte and declines exact short periods.
 At least one fifth of the block must be covered by the binary lane and
 the input bytes represented by copies and deltas. A nonempty binary lane
 must contain at least 256 bytes and reach seven bits of byte entropy.
-Telemetry reports record blocks, method-11 blocks, file-size stream bytes and field blocks
+Telemetry reports record blocks, method-11 lanes, method-12 blocks, cold-prior blocks, omitted cache-row bytes, file-size stream bytes and field blocks
 in addition to total split blocks and binary bytes.

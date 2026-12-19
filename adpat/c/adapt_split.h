@@ -12,10 +12,25 @@
 static const char split_alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 static inline int split_digit(unsigned c) {
-    if (c >= 'A' && c <= 'Z') return (int)c - 'A';
-    if (c >= 'a' && c <= 'z') return (int)c - 'a' + 26;
-    if (c >= '0' && c <= '9') return (int)c - '0' + 52;
-    return c == '-' ? 62 : c == '_' ? 63 : -1;
+    static const int8_t map[256] = {
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 62, -1, -1,
+        52, 53, 54, 55, 56, 57, 58, 59, 60, 61, -1, -1, -1, -1, -1, -1,
+        -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+        15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, -1, -1, -1, -1, 63,
+        -1, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+        41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    };
+    return c < 256 ? map[c] : -1;
 }
 
 static inline int split_hex(unsigned c) {
@@ -28,19 +43,25 @@ static inline int split_hex(unsigned c) {
 static inline size_t split_field(const uint8_t *p, size_t n, uint8_t *value, unsigned *kind) {
     size_t i;
     if (n >= 50 && !memcmp(p, "sha256=", 7) && (n == 50 || split_digit(p[50]) < 0)) {
-        unsigned bits = 0, acc = 0, at = 0;
-        for (i = 7; i < 50; i++) {
-            int v = split_digit(p[i]);
-            if (v < 0) return 0;
-            acc = (acc << 6) | (unsigned)v;
-            bits += 6;
-            if (bits >= 8) {
-                bits -= 8;
-                value[at++] = (uint8_t)(acc >> bits);
-            }
+        /* Ten full four-sextet groups and the canonical three-sextet
+         * tail hold a 32-byte digest. Reject every invalid character. */
+        for (i = 0; i < 10; i++) {
+            const uint8_t *q = p + 7 + 4 * i;
+            int a = split_digit(q[0]), b = split_digit(q[1]);
+            int c = split_digit(q[2]), d = split_digit(q[3]);
+            if ((a | b | c | d) < 0) return 0;
+            value[3 * i] = (uint8_t)((a << 2) | (b >> 4));
+            value[3 * i + 1] = (uint8_t)((b << 4) | (c >> 2));
+            value[3 * i + 2] = (uint8_t)((c << 6) | d);
+        }
+        {
+            int a = split_digit(p[47]), b = split_digit(p[48]), c = split_digit(p[49]);
+            if ((a | b | c) < 0 || (c & 3)) return 0;
+            value[30] = (uint8_t)((a << 2) | (b >> 4));
+            value[31] = (uint8_t)((b << 4) | (c >> 2));
         }
         *kind = SPLIT_SHA;
-        return (acc & 3) ? 0 : 50;
+        return 50;
     }
     for (i = 0; i < n && i <= 64 && split_hex(p[i]) >= 0; i++) {}
     if (i != 32 && i != 64) return 0;
@@ -54,18 +75,18 @@ static inline void split_render(uint8_t *out, const uint8_t *value, unsigned kin
     static const char hex[] = "0123456789abcdef";
     size_t i;
     if (kind == SPLIT_SHA) {
-        unsigned bits = 0, acc = 0;
         memcpy(out, "sha256=", 7);
         out += 7;
-        for (i = 0; i < 32; i++) {
-            acc = (acc << 8) | value[i];
-            bits += 8;
-            while (bits >= 6) {
-                bits -= 6;
-                *out++ = (uint8_t)split_alphabet[(acc >> bits) & 63];
-            }
+        for (i = 0; i < 30; i += 3) {
+            unsigned a = value[i], b = value[i + 1], c = value[i + 2];
+            *out++ = (uint8_t)split_alphabet[a >> 2];
+            *out++ = (uint8_t)split_alphabet[((a & 3) << 4) | (b >> 4)];
+            *out++ = (uint8_t)split_alphabet[((b & 15) << 2) | (c >> 6)];
+            *out++ = (uint8_t)split_alphabet[c & 63];
         }
-        *out = (uint8_t)split_alphabet[(acc << 2) & 63];
+        *out++ = (uint8_t)split_alphabet[value[30] >> 2];
+        *out++ = (uint8_t)split_alphabet[((value[30] & 3) << 4) | (value[31] >> 4)];
+        *out = (uint8_t)split_alphabet[(value[31] & 15) << 2];
     } else {
         for (i = 0; i < (kind == SPLIT_HEX16 ? 16u : 32u); i++) {
             *out++ = (uint8_t)hex[value[i] >> 4];
@@ -298,6 +319,54 @@ static inline int token_begin(token_input *r, model *m, const uint8_t *p, size_t
     return 1;
 }
 
+/* A fixed synthetic path prior, independent of any input corpus. Its
+ * bytes are part of the new RECORD wire methods; never change them in
+ * place. Only a fresh predictor may observe this data. */
+static inline void record_cold_prior(model *m) {
+    static const uint8_t training[] =
+        "\000\000package/\000__init__\007base\007config\007constants\007core\007helpers\007interf"
+        "ace\012main\007models\007settings\007utils\007version\012builder\007loader\007parser\007"
+        "reader\007writer\007server\007client\007handler\007processor\007factory\007\000\010tests"
+        "/\000__init__\007test_config\012test_core\007test_models\007test_utils\007test_version"
+        "\007test_interface\007test_reader\007test_writer\007test_server\007test_client\007test_p"
+        "arser\007test_factory\007\000\010module/\000__init__\007_internal\007_private\007common"
+        "\007get_value\007get_values\007set_value\012set_values\012types\007typing\007abstract"
+        "\007adapter\007backend\007cache\007manager\007registry\007serializer\007validator\012ope"
+        "rations\007\000\010data/\000example.json\004example.txt\004README.md\004LICENSE.txt\004c"
+        "onfiguration.yaml\004data.csv\004values.json\004template.html\004\000\010include/\000api"
+        "\015config\020definitions\015internal\020implementation\015algorithm\015container\020sto"
+        "rage\015memory\015interface\020runtime\020platform\015utility\015\000\010subsystem/\000_"
+        "_init__\007engine\007generator\007iterator\012scheduler\007transform\007configuration"
+        "\007exception\007exceptions\007errors\007logging\007events\007plugin\012handlers\007asyn"
+        "c_io\012network\007connection\007request\012response\007\000\010resources/\000example.cs"
+        "s\004example.js\004index.html\004style.css\004image.png\004icon.svg\004schema.json\004"
+        "\000\010examples/\000__init__\007basic_example\007advanced_example\007sample_code\012qui"
+        "ck_start\007use_case\007usage\007demo\007tutorial\007\000\001roject/library/\000__init__"
+        "\007_internal\007_compat\007_version\007array\007binary\007buffer\007collection\012compa"
+        "t\012context\007dynamic\012exception\007executor\012format\007filesystem\007function\007"
+        "groups\007import\007internal\012io\007keys\007math\007memory\007module\007object\007opti"
+        "ons\007path\007platform\007process\007profile\012record\007reference\007registry\007reso"
+        "urce\007result\012runtime\007stream\007string\012structure\007system\007table\007task"
+        "\007thread\007token\007trace\007transform\012types\007validation\007value\007vector\007v"
+        "ersion\007worker\007\000\020tests/\000__init__\007test_array\007test_binary\007test_buff"
+        "er\007test_collection\012test_context\007test_dynamic\012test_exception\007test_executor"
+        "\007test_format\007test_filesystem\012test_function\007test_import\007test_internal\007t"
+        "est_memory\007test_module\007test_object\007test_options\007test_path\007test_platform"
+        "\007test_process\007test_profile\007test_record\007test_reference\012test_registry\007te"
+        "st_resource\007test_result\007test_runtime\007test_stream\007test_string\007test_structu"
+        "re\012test_system\007test_table\007test_task\012test_thread\007test_token\007test_trace"
+        "\007test_transform\007test_types\007test_validation\007test_value\007test_vector\007test"
+        "_version\007test_worker\007\000\010include/library/\000algorithm\020allocator\015array"
+        "\020atomic\015base\020buffer\020common\020compatibility\020container\015context\015conve"
+        "rsion\015definitions\020detail\015error\020exception\020file\020function\015header\015io"
+        "\020iterator\015limits\020map\020math\020memory\020mutex\020numeric\020platform\020queue"
+        "\015random\015range\015runtime\020set\015string\015tensor\020thread\020tuple\015type\020"
+        "unicode\020utility\015vector\015version\015\000\010metadata/\000README.md\004LICENSE.md"
+        "\004MANIFEST.in\004METADATA\007RECORD\007INSTALLER\007WHEEL\007entry_points.txt\004top_l"
+        "evel.txt\004";
+    observe_bytes(m, training, sizeof(training) - 1);
+}
+
 static inline int record_decode(model *m, size_t raw, const uint8_t *p, size_t n, uint8_t *out, int extended) {
     record_numbers number_state;
     record_tree tree = {{0}};
@@ -411,6 +480,156 @@ static inline int record_decode(model *m, size_t raw, const uint8_t *p, size_t n
     }
     return pos == raw && used == side && arith_consumed_exactly(&numbers) &&
            (r.literal || arith_consumed_exactly(&r.a));
+}
+
+static inline int record_warm_decode(model *m, size_t raw, const uint8_t *p, size_t n, uint8_t *out) {
+    if (m->n || n < 2 || (p[0] != 8 && p[0] != 11)) return 0;
+    record_cold_prior(m);
+    return record_decode(m, raw, p + 1, n - 1, out, p[0] == 11);
+}
+
+/* Method 12 wraps a normal RECORD block with an implicit Python cache
+ * row transform. All rows must be complete, sorted by unique path, and
+ * a generated cache path must match a literal empty-field row. The
+ * interpreter tag is stored, not inferred from the decoder's host. */
+#define RECORD_PAIR_HEADER 8u
+#define RECORD_PAIR_ROWS 8192u
+#define RECORD_PAIR_TAG_MAX 8u
+#define RECORD_PAIR_MIN 24u
+typedef struct record_pair_row {
+    const uint8_t *p;
+    uint16_t path, len;
+} record_pair_row;
+
+static inline int record_pair_read(record_pair_row *row, const uint8_t *p, size_t n) {
+    const uint8_t *end = memchr(p, '\n', n), *comma;
+    size_t path, len;
+    if (!end || end - p < 4 || end - p >= 1024 || end[-1] != '\r') return 0;
+    len = (size_t)(end - p) + 1;
+    comma = memchr(p, ',', len);
+    if (!comma || comma == p || end - comma < 3) return 0;
+    path = (size_t)(comma - p);
+    for (size_t i = 0; i < path; i++) if (p[i] < 32) return 0;
+    if (len != path + 4 && (len < path + 55 || memcmp(comma + 1, "sha256=", 7))) return 0;
+    if (len == path + 4 && comma[1] != ',') return 0;
+    row->p = p;
+    row->path = (uint16_t)path;
+    row->len = (uint16_t)len;
+    return 1;
+}
+
+static inline int record_pair_cmp(const record_pair_row *a, const record_pair_row *b) {
+    size_t n = a->path < b->path ? a->path : b->path;
+    int c = memcmp(a->p, b->p, n);
+    return c ? c : (int)a->path - (int)b->path;
+}
+
+static inline int record_pair_sort(const void *a, const void *b) {
+    return record_pair_cmp((const record_pair_row *)a, (const record_pair_row *)b);
+}
+
+static inline int record_pair_source(const record_pair_row *r) {
+    return r->len != r->path + 4 && r->path > 3 && !memcmp(r->p + r->path - 3, ".py", 3);
+}
+
+/* Create a source's unique derived cache row. A path without a directory
+ * uses the same convention. A bounded output buffer is checked before
+ * every copy; return the row size, or zero. */
+static inline size_t record_pair_render(const record_pair_row *r, const uint8_t *tag, size_t taglen,
+                                        uint8_t *out, size_t cap) {
+    static const char folder[] = "__pycache__/";
+    static const char prefix[] = ".cpython-";
+    size_t dir = r->path - 3, stem, len;
+    while (dir && r->p[dir - 1] != '/') dir--;
+    stem = r->path - 3 - dir;
+    len = dir + sizeof(folder) - 1 + stem + sizeof(prefix) - 1 + taglen + 8;
+    if (!stem || len > cap || len > 1024) return 0;
+    memcpy(out, r->p, dir);
+    out += dir;
+    memcpy(out, folder, sizeof(folder) - 1);
+    out += sizeof(folder) - 1;
+    memcpy(out, r->p + dir, stem);
+    out += stem;
+    memcpy(out, prefix, sizeof(prefix) - 1);
+    out += sizeof(prefix) - 1;
+    memcpy(out, tag, taglen);
+    memcpy(out + taglen, ".pyc,,\r\n", 8);
+    return len;
+}
+
+static inline int record_pair_decode(model *m, size_t raw, const uint8_t *p, size_t n, uint8_t *out) {
+    uint8_t compact[ADAPT_BLOCK_BYTES], made[ADAPT_BLOCK_BYTES];
+    record_pair_row rows[RECORD_PAIR_ROWS];
+    size_t reduced, taglen, bits, masks, pos = 0, used = 0, count = 0, bit = 0, wrote = 0;
+    const uint8_t *tag, *mask;
+    unsigned inner, warm;
+    int ordered = 1;
+    record_pair_row prev = {0}, row;
+    if (n < RECORD_PAIR_HEADER) return 0;
+    reduced = le32(p);
+    bits = p[4] + 256u * p[5];
+    taglen = p[6];
+    inner = p[7] & 127u;
+    warm = p[7] >> 7;
+    masks = (bits + 7) / 8;
+    if (!reduced || reduced >= raw || !taglen || taglen > RECORD_PAIR_TAG_MAX ||
+        (inner != 8 && inner != 11) || RECORD_PAIR_HEADER + taglen + masks >= n) return 0;
+    tag = p + RECORD_PAIR_HEADER;
+    mask = tag + taglen;
+    for (size_t i = 0; i < taglen; i++) if (tag[i] < '0' || tag[i] > '9') return 0;
+    if ((bits & 7) && (mask[masks - 1] >> (bits & 7))) return 0;
+    p = mask + masks;
+    n -= RECORD_PAIR_HEADER + taglen + masks;
+    if (warm) {
+        if (m->n) return 0;
+        record_cold_prior(m);
+    }
+    if (!record_decode(m, reduced, p, n, compact, inner == 11)) return 0;
+    while (pos < reduced) {
+        size_t len;
+        if (!record_pair_read(&row, compact + pos, reduced - pos) ||
+            (pos && record_pair_cmp(&prev, &row) >= 0)) return 0;
+        prev = row;
+        pos += row.len;
+        if (!record_pair_source(&row)) continue;
+        if (bits) {
+            if (bit == bits) return 0;
+            {
+                unsigned included = mask[bit / 8] & (1u << (bit & 7));
+                bit++;
+                if (!included) continue;
+            }
+        }
+        if (count == RECORD_PAIR_ROWS || used >= raw - reduced) return 0;
+        len = record_pair_render(&row, tag, taglen, made + used, raw - reduced - used);
+        if (!len) return 0;
+        rows[count].p = made + used;
+        rows[count].len = (uint16_t)len;
+        rows[count].path = (uint16_t)(len - 4);
+        if (count && record_pair_cmp(rows + count - 1, rows + count) >= 0) ordered = 0;
+        used += len;
+        count++;
+    }
+    if ((bits && bit != bits) || used != raw - reduced || count < RECORD_PAIR_MIN) return 0;
+    if (!ordered) qsort(rows, count, sizeof(*rows), record_pair_sort);
+    for (size_t i = 1; i < count; i++) if (record_pair_cmp(rows + i - 1, rows + i) >= 0) return 0;
+    pos = 0;
+    if (!record_pair_read(&row, compact, reduced)) return 0;
+    for (size_t i = 0; i < count; i++) {
+        while (pos < reduced) {
+            int cmp = record_pair_cmp(&row, rows + i);
+            if (!cmp) return 0;
+            if (cmp > 0) break;
+            memcpy(out + wrote, row.p, row.len);
+            wrote += row.len;
+            pos += row.len;
+            if (pos < reduced && !record_pair_read(&row, compact + pos, reduced - pos)) return 0;
+        }
+        memcpy(out + wrote, rows[i].p, rows[i].len);
+        wrote += rows[i].len;
+    }
+    memcpy(out + wrote, compact + pos, reduced - pos);
+    return wrote + reduced - pos == raw;
 }
 
 /* Method 10 has its own tag space. No lookups survive a block. A

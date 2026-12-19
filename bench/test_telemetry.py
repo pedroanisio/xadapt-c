@@ -413,6 +413,45 @@ class TelemetryTest(unittest.TestCase):
         self.assertEqual((row["record_blocks"], row["record_number_blocks"]), (1, 1))
         self.assertEqual(row["split_binary_bytes"], 160 * 32)
 
+    def test_record_pair_lane(self) -> None:
+        import base64
+        import hashlib
+        rows = []
+        for i in range(96):
+            stem = b"item%04d" % i
+            rows.append(b"pkg/__pycache__/" + stem + b".cpython-315.pyc,,\r\n")
+            rows.append(b"pkg/" + stem + b".py,sha256=" +
+                        base64.urlsafe_b64encode(hashlib.sha256(stem).digest())[:-1] +
+                        b",%d\r\n" % i)
+        raw = b"".join(sorted(rows))
+        named = self.root / "record-pairs.adpt"
+        subprocess.run([str(CADAPT), "encode", "-", "-3", "--transform", "split",
+                        "-o", str(named)], check=True, capture_output=True, input=raw)
+        row = telemetry.inspect_container(named)
+        self.assertEqual((row["record_blocks"], row["record_pair_blocks"],
+                          row["record_number_blocks"]), (1, 1, 1))
+        self.assertEqual(row["split_binary_bytes"], 96 * 32)
+        self.assertEqual(row["record_pair_omitted_bytes"],
+                         sum(len(r) for r in rows if b"__pycache__" in r))
+        damaged = bytearray(named.read_bytes())
+        damaged[23] = 0
+        named.write_bytes(damaged)
+        with self.assertRaisesRegex(ValueError, "record pair"):
+            telemetry.inspect_container(named)
+
+    def test_record_cold_prior(self) -> None:
+        import base64
+        import hashlib
+        raw = b"".join(b"pkg/module_%04d_long_description_%04d.pyi,sha256=" % (i, i * 3) +
+                       base64.urlsafe_b64encode(hashlib.sha256(str(i).encode()).digest())[:-1] +
+                       b",%d\r\n" % (i + 10) for i in range(640))
+        named = self.root / "record-warm.adpt"
+        subprocess.run([str(CADAPT), "encode", "-", "-3", "--transform", "split",
+                        "-o", str(named)], check=True, capture_output=True, input=raw)
+        row = telemetry.inspect_container(named)
+        self.assertEqual((row["record_blocks"], row["record_warm_blocks"]), (1, 1))
+        self.assertEqual(row["split_binary_bytes"], 640 * 32)
+
     def test_profiles_and_segment_framing(self) -> None:
         """Every profile the CLI writes is read back by profile, not by a
         version number: a container written to a file carries metadata, so its
