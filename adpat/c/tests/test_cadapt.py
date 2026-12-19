@@ -3,6 +3,7 @@ whole command surface driven once, and — on the committed vectors — the
 exact messages and reports each command gives, the bytes `info` describes,
 and the file a pipe and a file encode to."""
 
+import hashlib
 import os
 import random
 import re
@@ -204,7 +205,7 @@ class SplitTest(CodecTest):
         encoded = self.run_codec("encode", "-", "--transform", "split", "-4", "--verify", data=raw)
         self.assertEqual(encoded.returncode, 0, encoded.stderr)
         packed = encoded.stdout
-        self.assertEqual(packed[8], 8)
+        self.assertIn(packed[8], (8, 11))
         self.assertEqual(struct.unpack_from("<I", packed, 17)[0], 300 * 32)
         self.assertEqual(self.run_codec("decode", "-", data=packed).stdout, raw)
         for offset in (17, 21, 25):
@@ -215,8 +216,175 @@ class SplitTest(CodecTest):
         for malformed in (b"00", b"4294967296", b"x"):
             data = raw.replace(b",0\r\n", b"," + malformed + b"\r\n", 1)
             other = self.run_codec("encode", "-", "-3", "--transform", "split", data=data)
-            self.assertNotEqual(other.stdout[8], 8)
+            self.assertNotIn(other.stdout[8], (8, 11))
             self.assertEqual(self.run_codec("decode", "-", data=other.stdout).stdout, data)
+
+    def test_record_number_lane_selection(self):
+        import base64
+        import hashlib
+        values = [base64.urlsafe_b64encode(hashlib.sha256(str(i).encode()).digest())[:-1]
+                  for i in range(160)]
+        # Duplicate hashes normally carry the same size; some deliberately
+        # disagree, including the upper uint32 bound. Both must restore.
+        raw = b"".join(b"pkg/%04d.py,sha256=" % i + values[i % 160] +
+                       b",%d\r\n" % ((i % 160) * 100 + 42 if i % 127 else 4294967295)
+                       for i in range(640))
+        result = self.run_codec("encode", "-", "-3", "--transform", "split", data=raw)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout[8], 11)
+        self.assertLess(len(result.stdout), 6876)  # method 8 at 09e3591
+        self.assertEqual(self.run_codec("decode", "-", data=result.stdout).stdout, raw)
+        proof = self.run_codec("encode", "-", "-4", "--transform", "split", "--verify", data=raw)
+        self.assertEqual(proof.returncode, 0, proof.stderr)
+        self.assertEqual(proof.stdout[8], 11)
+        for offset in (17, 21, 25):
+            for value in (0, 1, 0xffffffff):
+                damaged = bytearray(result.stdout)
+                struct.pack_into("<I", damaged, offset, value)
+                self.assert_failure(self.run_codec("decode", "-", data=damaged))
+
+        # With independent high-entropy sizes, the alternative can lose.
+        # Keep the legacy lane on ties or losses, including its exact
+        # bytes from the previous encoder (a method-8 compatibility pin).
+        rng = random.Random(1121)
+        raw = b"".join(b"pkg/%04d.dat,sha256=" % i +
+                       base64.urlsafe_b64encode(rng.randbytes(32))[:-1] +
+                       b",%d\r\n" % rng.randrange(2**31, 2**32) for i in range(256))
+        result = self.run_codec("encode", "-", "-3", "--transform", "split", data=raw)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout[8], 8)
+        self.assertEqual(hashlib.sha256(result.stdout).hexdigest(),
+                         "d9aedaf5cc0a609d7ad36cca56e010652c19766c11ffdcdc0f5f03430727d0d1")
+        self.assertEqual(self.run_codec("decode", "-", data=result.stdout).stdout, raw)
+
+    def test_record_alias_ring_byte_compatibility(self):
+        # More than 256 names, duplicate stems with newest aliases,
+        # and short stems which advance the ring without being indexed.
+        import base64
+        rng = random.Random(7091)
+        raw = bytearray()
+        for i in range(520):
+            stem = b"stem_%03d" % (i % 271)
+            raw += b"pkg/cache/" + stem + b".cpython-314.pyc,,\r\n"
+            if i % 3 == 0:
+                raw += b"pkg/cache2/" + stem + b".cpython-314.pyc,,\r\n"
+            if i % 7 == 0:
+                raw += b"pkg/x.pyc,,\r\n"
+            raw += b"pkg/" + stem + b".py,sha256=" + base64.urlsafe_b64encode(rng.randbytes(32))[:-1] + b",%d\r\n" % (i * 256 + 1)
+        packed = self.run_codec("encode", "-", "-3", "--transform", "split", data=bytes(raw))
+        self.assertEqual(packed.returncode, 0, packed.stderr)
+        self.assertEqual(packed.stdout[8], 11)
+        self.assertEqual(hashlib.sha256(packed.stdout).hexdigest(),
+                         "f2d01ced6111ad8378da42cfe09bf017c80e159d24610176b4f6fc7374f304b0")
+        self.assertEqual(self.run_codec("decode", "-", data=packed.stdout).stdout, raw)
+
+    def test_record_implicit_cache_rows(self):
+        import base64
+        rng = random.Random(1719)
+        for partial in (False, True):
+            rows = []
+            for i in range(400):
+                dir = (b"pkg/" if i % 2 else b"pkg/sub/")
+                stem = b"item.%04d" % i
+                values = base64.urlsafe_b64encode(rng.randbytes(32))[:-1]
+                rows.append(dir + stem + b".py,sha256=" + values + b",%d\r\n" % i)
+                if not partial or i % 9:
+                    rows.append(dir + b"__pycache__/" + stem + b".cpython-315.pyc,,\r\n")
+                if i % 23 == 0:
+                    rows.append(dir + b"__pycache__/" + stem + b".cpython-316.pyc,,\r\n")
+            # Unpaired cache rows and non-cache rows must survive unchanged.
+            rows += [b"pkg/__pycache__/orphan.cpython-315.pyc,,\r\n",
+                     b"pkg/other.pyc,,\r\n", b"root.py,,\r\n"]
+            raw = b"".join(sorted(rows, key=lambda r: r.split(b",", 1)[0]))
+            result = self.run_codec("encode", "-", "-3", "--transform", "split", data=raw)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout[8], 12)
+            self.assertEqual(result.stdout[24], 139)  # warm inner method 11
+            self.assertEqual(hashlib.sha256(result.stdout).hexdigest(),
+                             "3a57011d420ff7a7521bc14f4e49116e8a1525b33fdd343440caf8b22bac66f9" if partial else
+                             "2b19805623d4b1b6382851b5b90fa30d86d4ec036652f15e2ab3fe78a07ec07c")
+            self.assertEqual(self.run_codec("decode", "-", data=result.stdout).stdout, raw)
+            # Reject corrupt header, tag, count and inner method.
+            for offset, value in ((17, 0), (20, 255), (22, 255), (23, 0), (24, 7), (25, 255)):
+                damaged = bytearray(result.stdout)
+                damaged[offset] = value
+                if damaged != result.stdout:
+                    self.assert_failure(self.run_codec("decode", "-", data=damaged))
+            # Input order is part of the lossless contract; no implicit
+            # sorting when the source isn't sorted or has duplicate paths.
+            for bad in (raw + rows[0], b"".join(reversed(sorted(rows)))):
+                packed = self.run_codec("encode", "-", "-3", "--transform", "split", data=bad)
+                self.assertEqual(packed.returncode, 0, packed.stderr)
+                self.assertNotEqual(packed.stdout[8], 12)
+                self.assertEqual(self.run_codec("decode", "-", data=packed.stdout).stdout, bad)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") or sys.platform == "darwin",
+                         "POSIX stack limit")
+    def test_record_on_small_stack(self):
+        import base64
+        import resource
+
+        def small_stack():
+            _, hard = resource.getrlimit(resource.RLIMIT_STACK)
+            limit = 512 << 10
+            if hard != resource.RLIM_INFINITY:
+                limit = min(hard, limit)
+            resource.setrlimit(resource.RLIMIT_STACK, (limit, hard))
+
+        def run(*args, data=None):
+            return subprocess.run([str(CADAPT), *map(str, args)],
+                                  input=data, capture_output=True, timeout=TIMEOUT,
+                                  preexec_fn=small_stack)
+
+        # A regular verified encode must not reserve split-only stack
+        # buffers, even when the compiler inlines the block dispatch.
+        normal = self.root / "normal.adpt"
+        encoded = run("encode", self.source, "-o", normal, "--verify")
+        self.assertEqual(encoded.returncode, 0, encoded.stderr)
+
+        # A split pair block must fit both the encode and decode stack.
+        rng = random.Random(4078)
+        rows = []
+        for i in range(128):
+            stem = b"pkg/item_%04d" % i
+            rows.append(stem + b".py,sha256=" +
+                        base64.urlsafe_b64encode(rng.randbytes(32))[:-1] + b",%d\r\n" % i)
+            rows.append(b"pkg/__pycache__/" + b"item_%04d" % i + b".cpython-315.pyc,,\r\n")
+        raw = b"".join(sorted(rows, key=lambda r: r.split(b",", 1)[0]))
+        encoded = run("encode", "-", "-4", "--verify", "--transform", "split", data=raw)
+        self.assertEqual(encoded.returncode, 0, encoded.stderr)
+        self.assertEqual(encoded.stdout[8], 12)
+        restored = run("decode", "-", data=encoded.stdout)
+        self.assertEqual(restored.returncode, 0, restored.stderr)
+        self.assertEqual(restored.stdout, raw)
+
+    def test_record_cold_prior(self):
+        import base64
+        rng = random.Random(3091)
+        raw = b"".join(
+            b"pkg/module_%04d_long_description_%04d.pyi,sha256=" % (i, i * 3) +
+            base64.urlsafe_b64encode(rng.randbytes(32))[:-1] + b",%d\r\n" % (i + 10)
+            for i in range(640))
+        packed = self.run_codec("encode", "-", "-3", "--transform", "split", data=raw)
+        self.assertEqual(packed.returncode, 0, packed.stderr)
+        self.assertEqual(packed.stdout[8], 13)
+        self.assertIn(packed.stdout[17], (8, 11))
+        self.assertEqual(hashlib.sha256(packed.stdout).hexdigest(),
+                         "5edd182ed0fe30a659096a9253aee01331a13c5e6acd4653979ff54191d40d64")
+        self.assertEqual(self.run_codec("decode", "-", data=packed.stdout).stdout, raw)
+        other = self.run_codec("encode", "-", "-3", "--transform", "split", data=raw)
+        self.assertEqual(packed.stdout, other.stdout)
+        for offset, value in ((8, 11), (17, 12), (17, 255)):
+            damaged = bytearray(packed.stdout)
+            damaged[offset] = value
+            self.assert_failure(self.run_codec("decode", "-", data=damaged))
+        # Large unsorted and small blocks keep the original RECORD grammar.
+        for untrained in (raw[:raw.index(b"\r\n", 5000) + 2],
+                          b"".join(reversed(raw.splitlines(keepends=True)))):
+            encoded = self.run_codec("encode", "-", "-3", "--transform", "split", data=untrained)
+            self.assertEqual(encoded.returncode, 0, encoded.stderr)
+            self.assertIn(encoded.stdout[8], (8, 11))
+            self.assertEqual(self.run_codec("decode", "-", data=encoded.stdout).stdout, untrained)
 
     def test_field_lanes(self):
         import uuid
@@ -257,7 +425,8 @@ class SplitTest(CodecTest):
             check(10, struct.pack("<II", 0, len(lane)) + lane)
         for lane in (b"\0", b"\0\0abc", b"\x01\0", b"\x02\xff\xff", b"\x15", b"\x1f",
                      b"x\x05\0\0", b"x\x04\x04", b"\0\0dir/\0x\x03\x01\x02"):
-            check(8, struct.pack("<III", 32, 4, len(lane)) + bytes(36) + lane)
+            for method in (8, 11):
+                check(method, struct.pack("<III", 32, 4, len(lane)) + bytes(36) + lane)
 
     def test_split_malformed(self):
         packed = (VECTORS / "split.adpt").read_bytes()

@@ -47,8 +47,45 @@ static void *worker(void *context) {
 }
 #endif
 
+/* Exhaust the dense uint16 index, including the final row's wrapped
+ * sentinel, then ensure revisits never reinitialize trained values. */
+static int split_calibration_index(void) {
+    adapt_sizes s = small_sizes();
+    s.mid = s.split = 1;
+    model *m = model_new(s);
+    if (!m) return 0;
+    for (size_t i = 0; i < APM_CONTEXTS; i++) {
+        size_t key = (i * 101u) & (APM_CONTEXTS - 1);
+        size_t a = apm_dense(m->apm, m->apm_index, &m->apm_used, m->apm_initial, key);
+        size_t b = apm_dense(m->apm2, m->apm2_index, &m->apm2_used, m->apm_initial, key);
+        if (a != i || b != i || memcmp(m->apm[a], m->apm_initial, sizeof(m->apm_initial)) ||
+            memcmp(m->apm2[b], m->apm_initial, sizeof(m->apm_initial))) {
+            model_free(m);
+            return 0;
+        }
+        m->apm[a][0] = (uint16_t)i;
+        m->apm2[b][0] = (uint16_t)(i ^ 0xffffu);
+    }
+    for (size_t i = APM_CONTEXTS; i-- > 0;) {
+        size_t key = (i * 101u) & (APM_CONTEXTS - 1);
+        size_t a = apm_dense(m->apm, m->apm_index, &m->apm_used, m->apm_initial, key);
+        size_t b = apm_dense(m->apm2, m->apm2_index, &m->apm2_used, m->apm_initial, key);
+        if (a != i || b != i || m->apm[a][0] != (uint16_t)i ||
+            m->apm2[b][0] != (uint16_t)(i ^ 0xffffu)) {
+            model_free(m);
+            return 0;
+        }
+    }
+    model_free(m);
+    return 1;
+}
+
 int main(void) {
     uint32_t expected;
+    if (!split_calibration_index()) {
+        fputs("split calibration index lost a row\n", stderr);
+        return 1;
+    }
     {
         model layout;
         adapt_sizes s = small_sizes();

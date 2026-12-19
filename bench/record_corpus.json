@@ -1,0 +1,182 @@
+[
+  {
+    "suite": "RECORD-15",
+    "input": "casadi",
+    "bytes": 249046,
+    "hash": "13f4c126261e03d6a0c7d336a71f32a84e84f75947295814f85addfed42dbff2"
+  },
+  {
+    "suite": "RECORD-15",
+    "input": "ezdxf",
+    "bytes": 51328,
+    "hash": "112bdccecd4cfa54b6c593adb365b1223932b80d42b6d9a40198ef404fc017d4"
+  },
+  {
+    "suite": "RECORD-15",
+    "input": "fonttools",
+    "bytes": 51487,
+    "hash": "68eb2d82133f334334fc2c38c8fa6ce6facf16a020d889593fa0d9efca07db9a"
+  },
+  {
+    "suite": "RECORD-15",
+    "input": "jedi",
+    "bytes": 705357,
+    "hash": "78b59c56919fae39a50f360def50fa7663f2a98a6678a7aa493e46f2aef320c7"
+  },
+  {
+    "suite": "RECORD-15",
+    "input": "matplotlib",
+    "bytes": 73656,
+    "hash": "4db32a5ad840368f9dc0a1ea535c16577264712f904110a78d823d1370bf424f"
+  },
+  {
+    "suite": "RECORD-15",
+    "input": "numpy",
+    "bytes": 108815,
+    "hash": "6b617ed2ee8397bdd738aa4e7d9985308d9481f21e372c0cfb657679a3288a9c"
+  },
+  {
+    "suite": "RECORD-15",
+    "input": "pandas",
+    "bytes": 243339,
+    "hash": "e163ad2799af22591c39d3ae71533f947923894b9e8e87fa13617fbfb88f73de"
+  },
+  {
+    "suite": "RECORD-15",
+    "input": "pip",
+    "bytes": 75386,
+    "hash": "131290b083059128d0832839144c9bc6c9e5ca904d4890ce080da462b8685eee"
+  },
+  {
+    "suite": "RECORD-15",
+    "input": "pygments",
+    "bytes": 48212,
+    "hash": "5776383bc4984ea3606f00601c4f175754ece4bbcfb15c87249c00042b34a2e5"
+  },
+  {
+    "suite": "RECORD-15",
+    "input": "pytz",
+    "bytes": 53012,
+    "hash": "6eb8759c6cf2dd787538f5068a7afd3bb355f1af6b5793f869c43e5df075bc3a"
+  },
+  {
+    "suite": "RECORD-15",
+    "input": "scikit_learn",
+    "bytes": 139951,
+    "hash": "71f20134cacbb010dca07cd1e7594910a19530c2f2128bfe2e768e27143173a5"
+  },
+  {
+    "suite": "RECORD-15",
+    "input": "scipy",
+    "bytes": 198248,
+    "hash": "94900eedcc86c473afe4836110d54baef222f0c57218d725902c9aa6ab10ff73"
+  },
+  {
+    "suite": "RECORD-15",
+    "input": "setuptools",
+    "bytes": 49633,
+    "hash": "ae67c8fb30e9cf2290cf11ac33a208175967863396855067d6c9aac9a1e2a350"
+  },
+  {
+    "suite": "RECORD-15",
+    "input": "sympy",
+    "bytes": 245673,
+    "hash": "80c60cf7293eed9b0868166f8b9d9f5c3ae1e0d92e2421a18d03cd6c22f7ec94"
+  },
+  {
+    "suite": "RECORD-15",
+    "input": "tzdata",
+    "bytes": 56828,
+    "hash": "4ded0bc398a4d8b50650abc68d788057794efa1375c8c75f0e37e0ec647fe95f"
+  },
+  {
+    "suite": "RECORD-holdout",
+    "input": "cadquery_ocp",
+    "bytes": 50623,
+    "hash": "42199d218328f7615556aa2b6c2b22ed46777fdeadb6eda04c0a62734901c74e"
+  },
+  {
+    "suite": "RECORD-holdout",
+    "input": "cryptography",
+    "bytes": 17965,
+    "hash": "640a75d3ad6ec02235d672b875312f8f307e589410ad3110838b740667f14faf"
+  },
+  {
+    "suite": "RECORD-holdout",
+    "input": "ipython",
+    "bytes": 27164,
+    "hash": "63f5c5038b8a374c4ccca2854196fbd0b748107d0f7593177679c41f9ccbc461"
+  },
+  {
+    "suite": "RECORD-holdout",
+    "input": "joblib",
+    "bytes": 18855,
+    "hash": "f87e05441bba576f527e7980c03108b3e9e1be06bbffbb4d6ea834f12d649601"
+  },
+  {
+    "suite": "RECORD-holdout",
+    "input": "lxml",
+    "bytes": 16806,
+    "hash": "9d1cd3b82927f6d03ca9ab758f5af74ce7f7edc7b66a53a114479e72baa2578e"
+  },
+  {
+    "suite": "RECORD-holdout",
+    "input": "mcp",
+    "bytes": 17097,
+    "hash": "7c542bfea42ccd20c415ce5fb38e7bfb46937e872df717ed3f6ad7e942116583"
+  },
+  {
+    "suite": "RECORD-holdout",
+    "input": "openpyxl",
+    "bytes": 27747,
+    "hash": "1c090d66dae3db301874398d4145fd12aa4b22eb7a4057d82ff73c242acf5cb9"
+  },
+  {
+    "suite": "RECORD-holdout",
+    "input": "pdfminer_six",
+    "bytes": 18601,
+    "hash": "c86194260d6a17583d6da484485fb951ef10b807b63a2027c3f0d41ea020429e"
+  },
+  {
+    "suite": "RECORD-holdout",
+    "input": "pillow",
+    "bytes": 16241,
+    "hash": "8a825a0cc300e145dedf519a1506c3e13fdd8848024da884357e5494e9386353"
+  },
+  {
+    "suite": "RECORD-holdout",
+    "input": "playwright",
+    "bytes": 24328,
+    "hash": "40ed542181214f3b09084ec4b57a80196ab2580666d4fd06ea31e0157d6f080f"
+  },
+  {
+    "suite": "RECORD-holdout",
+    "input": "prompt_toolkit",
+    "bytes": 23947,
+    "hash": "b2371c3b3370848af04c93c1c9171b275e9ab3b68ab30884dd7f2d409e6882d4"
+  },
+  {
+    "suite": "RECORD-holdout",
+    "input": "pydantic",
+    "bytes": 15546,
+    "hash": "ff8205cd76c28ab5d20f17483c3c0d12083d16ffc3d18c813a9087e331f51134"
+  },
+  {
+    "suite": "RECORD-holdout",
+    "input": "reportlab",
+    "bytes": 28189,
+    "hash": "30287741d422cf60362c4c940395efc83a7acfb1cdbb3fae7023235040c650fc"
+  },
+  {
+    "suite": "RECORD-holdout",
+    "input": "trame_vuetify",
+    "bytes": 16719,
+    "hash": "530772aed47a73411becf52fbaf8d914a22b4765998c7e9776e5a83fb0c56da4"
+  },
+  {
+    "suite": "RECORD-holdout",
+    "input": "vtk",
+    "bytes": 58290,
+    "hash": "7934ce7f59cfe23af553708fd65579481f3f6826b51ac01c1d75cb8fa200cab6"
+  }
+]

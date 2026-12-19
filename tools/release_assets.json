@@ -544,6 +544,15 @@
     "bench/probe_util.h": {
       "classification": "production"
     },
+    "bench/record_bench.py": {
+      "classification": "production"
+    },
+    "bench/record_corpus.json": {
+      "classification": "production"
+    },
+    "bench/record_gate.py": {
+      "classification": "production"
+    },
     "bench/redundancy_probe.c": {
       "classification": "production"
     },
@@ -575,6 +584,9 @@
       "classification": "production"
     },
     "bench/test_stream_census.py": {
+      "classification": "production"
+    },
+    "bench/test_record_gate.py": {
       "classification": "production"
     },
     "bench/test_telemetry.py": {

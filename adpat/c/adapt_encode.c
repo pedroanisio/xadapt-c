@@ -874,28 +874,83 @@ static size_t fields_encode(model *m, const uint8_t *block, size_t n, uint32_t *
     return SPLIT_HEADER + used + coded;
 }
 
+/* The 256-name RECORD history is a ring, and each bucket is newest
+ * first. A lookup proves the complete stem bytes, so hash collisions
+ * cannot change the chosen alias or its backward distance. */
+typedef struct record_alias_index {
+    uint16_t head[256], next[256], prev[256];
+    uint8_t bucket[256];
+    uint32_t starts[256];
+    uint8_t lengths[256];
+    size_t names;
+} record_alias_index;
+
+static unsigned record_alias_bucket(const uint8_t *stem, size_t n) {
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++) h = (h ^ stem[i]) * 16777619u;
+    return (h ^ (h >> 16)) & 255u;
+}
+
+static void record_alias_add(record_alias_index *a, const uint8_t *block, size_t start, size_t width) {
+    size_t slot = a->names++ & 255, id = slot + 1;
+    unsigned b;
+    if (a->lengths[slot]) {
+        size_t prev = a->prev[slot], next = a->next[slot];
+        if (prev) a->next[prev - 1] = (uint16_t)next;
+        else a->head[a->bucket[slot]] = (uint16_t)next;
+        if (next) a->prev[next - 1] = (uint16_t)prev;
+    }
+    a->lengths[slot] = width >= 3 && width <= 255 ? (uint8_t)width : 0;
+    if (!a->lengths[slot]) return;
+    a->starts[slot] = (uint32_t)start;
+    b = record_alias_bucket(block + start, width);
+    a->bucket[slot] = (uint8_t)b;
+    a->prev[slot] = 0;
+    a->next[slot] = a->head[b];
+    if (a->head[b]) a->prev[a->head[b] - 1] = (uint16_t)id;
+    a->head[b] = (uint16_t)id;
+}
+
+static int record_alias_find(const record_alias_index *a, const uint8_t *block, size_t start, size_t width) {
+    size_t id;
+    if (width < 3 || width > 255) return -1;
+    for (id = a->head[record_alias_bucket(block + start, width)]; id; id = a->next[id - 1]) {
+        size_t slot = id - 1;
+        if (a->lengths[slot] == width && !memcmp(block + a->starts[slot], block + start, width))
+            return (int)((a->names - 1 - slot) & 255);
+    }
+    return -1;
+}
+
 /* Sorted path,sha256=...,size records. Reuse scan for the digest index,
  * number stream and path tokens. Declining a block never trains the model. */
-static size_t record_encode(model *m, const uint8_t *block, size_t n, uint32_t *scan, uint8_t *payload) {
+static size_t record_encode(model *m, const uint8_t *block, size_t n, uint32_t *scan, uint8_t *payload, uint8_t *method, int numbers_only, int warm) {
     enum { RECORD_SLOTS = 8192, NUMBER_BYTES = 32768 };
     record_tree tree = {{0}};
-    arith_enc nums;
+    record_numbers number_state;
+    arith_enc nums, alternative;
+    uint8_t alt_numbers[NUMBER_BYTES];
+    uint32_t deferred[ADAPT_BLOCK_BYTES / 55];
+    size_t deferred_count = 0;
+    int defer = warm == 2;
     uint8_t *numbers = (uint8_t *)(scan + RECORD_SLOTS), *tokens = numbers + NUMBER_BYTES;
     const size_t cap = (SCAN_SLOTS - RECORD_SLOTS) * sizeof(*scan) - NUMBER_BYTES;
     uint8_t *side = payload + RECORD_HEADER;
-    uint32_t starts[256];
-    uint8_t lengths[256];
-    size_t i = 0, used = 0, len = 0, prefix = 0, dir = 0, names = 0, sizes, coded;
-    size_t extension = 0, extlen = 0;
+    record_alias_index aliases = {0};
+    size_t i = 0, used = 0, len = 0, prefix = 0, dir = 0, sizes, coded;
+    size_t extension = 0, extlen = 0, previous = 0, previous_width = 0;
     int precise;
     if (n < 4096 || !memchr(block, '\n', 1024)) return 0;
+    record_numbers_init(&number_state);
     memset(scan, 0, RECORD_SLOTS * sizeof(*scan));
     arith_enc_init(&nums, numbers, NUMBER_BYTES);
+    arith_enc_init(&alternative, alt_numbers, NUMBER_BYTES);
     while (i < n) {
         const uint8_t *nl = memchr(block + i, '\n', n - i);
         size_t end = nl ? (size_t)(nl - block) + 1 : n;
         size_t start = i, comma = i, stop, stem, width, ref = 0;
         unsigned type = 0, suffix = 0;
+        uint32_t size = 0;
         if (end - i > 1024 || len + (end - i) + 6 > cap) return 0;
         while (comma < end && block[comma] >= 32 && block[comma] != ',') {
             if (block[comma] == '/') start = comma + 1;
@@ -906,7 +961,6 @@ static size_t record_encode(model *m, const uint8_t *block, size_t n, uint32_t *
         if (end - comma != 4 || block[comma + 1] != ',') {
             uint8_t value[32];
             unsigned kind;
-            uint32_t size = 0;
             size_t slot;
             if (end - comma < 55 || block[comma + 51] != ',' ||
                 split_field(block + comma + 1, 50, value, &kind) != 50 ||
@@ -916,7 +970,12 @@ static size_t record_encode(model *m, const uint8_t *block, size_t n, uint32_t *
                 if (d > 9 || size > (UINT32_MAX - d) / 10) goto fragment;
                 size = size * 10 + d;
             }
-            record_number(&tree, &nums, size);
+            if (!numbers_only) {
+                if (defer) {
+                    if (deferred_count == sizeof(deferred) / sizeof(*deferred)) return 0;
+                    deferred[deferred_count++] = size;
+                } else record_number(&tree, &nums, size);
+            }
             slot = (le32(value) * 2654435761u) >> 19;
             for (unsigned j = 0; j < 8 && scan[slot]; j++) {
                 ref = scan[slot] - 1;
@@ -933,6 +992,16 @@ static size_t record_encode(model *m, const uint8_t *block, size_t n, uint32_t *
                 used += 32;
                 type = 1;
             }
+        }
+        if (warm == 2) {
+            size_t width_path = comma - i;
+            if (previous_width) {
+                size_t compared = previous_width < width_path ? previous_width : width_path;
+                int order = memcmp(block + previous, block + i, compared);
+                if (order > 0 || (!order && previous_width >= width_path)) warm = 0;
+            }
+            previous = i;
+            previous_width = width_path;
         }
         if (start - i != prefix || memcmp(block + i, block + dir, prefix)) {
             size_t shared = 0;
@@ -964,22 +1033,19 @@ static size_t record_encode(model *m, const uint8_t *block, size_t n, uint32_t *
             }
             extension = stem;
             extlen = comma - stem;
-            starts[names & 255] = (uint32_t)start;
-            lengths[names++ & 255] = width > 255 ? 0 : (uint8_t)width;
-        } else if (width >= 3 && width <= 255) {
-            for (unsigned back = 0; back < 256 && back < names; back++) {
-                size_t slot = (names - back - 1) & 255;
-                if (lengths[slot] == width && !memcmp(block + starts[slot], block + start, width)) {
-                    tokens[len++] = RECORD_ALIAS;
-                    tokens[len++] = (uint8_t)back;
-                    start = stem;
-                    break;
-                }
+            record_alias_add(&aliases, block, start, width);
+        } else {
+            int back = record_alias_find(&aliases, block, start, width);
+            if (back >= 0) {
+                tokens[len++] = RECORD_ALIAS;
+                tokens[len++] = (uint8_t)back;
+                start = stem;
             }
         }
         memcpy(tokens + len, block + start, stop - start);
         len += stop - start;
         tokens[len++] = (uint8_t)(RECORD_END + 3 * suffix + type);
+        if (type) record_numbers_put(&number_state, &alternative, suffix, type, (type == 2 ? ref : used - 32) / 32, size);
         if (type == 2) {
             tokens[len++] = (uint8_t)(ref / 32);
             tokens[len++] = (uint8_t)(ref / 8192);
@@ -996,19 +1062,143 @@ fragment:
         len += end - i;
         i = end;
     }
-    sizes = arith_enc_finish(&nums);
-    if (nums.overflow || used < 512 || used < n / 16 || RECORD_HEADER + used + sizes + len >= n ||
+    if (warm == 2 && len < 8192) warm = 0;
+    if (warm == 2) numbers_only = 1;
+    if (!numbers_only && defer) {
+        for (size_t j = 0; j < deferred_count; j++) record_number(&tree, &nums, deferred[j]);
+    }
+    if (numbers_only) {
+        sizes = arith_enc_finish(&alternative);
+        if (alternative.overflow) return 0;
+        numbers = alt_numbers;
+        *method = METHOD_RECORD_NUMBERS;
+    } else {
+        sizes = arith_enc_finish(&nums);
+        if (nums.overflow) return 0;
+        *method = METHOD_RECORD;
+    }
+    /* A declined layout must not train the path predictor. For ordinary
+     * RECORD blocks preserve the method-8 eligibility check exactly. */
+    if (used < 512 || used < n / 16 || RECORD_HEADER + used + sizes + len + (warm == 2) >= n ||
         entropy_256(side, used) < 7 * 256) return 0;
+    if (!numbers_only) {
+        size_t alt_sizes = arith_enc_finish(&alternative);
+        if (!alternative.overflow && alt_sizes < sizes) {
+            numbers = alt_numbers;
+            sizes = alt_sizes;
+            *method = METHOD_RECORD_NUMBERS;
+        }
+    }
     bmp_store32(payload, (uint32_t)used);
     bmp_store32(payload + 4, (uint32_t)sizes);
     bmp_store32(payload + 8, (uint32_t)len);
     memcpy(side + used, numbers, sizes);
+    if (warm) record_cold_prior(m);
     coded = code_block(m, tokens, len, side + used + sizes, len, NULL, 0, &precise);
     if (!coded) {
         memcpy(side + used + sizes, tokens, len);
         coded = len;
     }
+    if (warm == 2) {
+        size_t bytes = RECORD_HEADER + used + sizes + coded;
+        memmove(payload + 1, payload, bytes);
+        payload[0] = *method;
+        *method = METHOD_RECORD_WARM;
+        return bytes + 1;
+    }
     return RECORD_HEADER + used + sizes + coded;
+}
+
+/* Build the regular RECORD layout over a compact sorted list. A binary
+ * search in the original list proves every omitted row is exactly the
+ * derived empty cache row; no model training on a declined transform. */
+static size_t record_pairs_encode(model *m, const uint8_t *block, size_t n, uint32_t *scan,
+                                  uint8_t *payload) {
+    record_pair_row *rows = m->pair_workspace->rows;
+    uint8_t *mark = m->pair_workspace->mark, *compact = m->pair_workspace->compact;
+    uint8_t tag[RECORD_PAIR_TAG_MAX], trial[1024], mask[RECORD_PAIR_ROWS / 8] = {0};
+    size_t count = 0, pos = 0, taglen = 0, paired = 0, sources = 0, len = 0, coded, masks;
+    uint8_t inner;
+    int warm = n >= 32768 && !m->n;
+    if (n < 4096) return 0;
+    /* Fast refusal for blocks having no cache directory. */
+    {
+        const uint8_t *p = block, *end = block + n;
+        while ((p = memchr(p, '_', (size_t)(end - p))) != NULL) {
+            if (end - p >= 12 && !memcmp(p, "__pycache__/", 12)) break;
+            p++;
+        }
+        if (!p) return 0;
+    }
+    memset(mark, 0, RECORD_PAIR_ROWS);
+    while (pos < n) {
+        if (count == RECORD_PAIR_ROWS || !record_pair_read(rows + count, block + pos, n - pos) ||
+            (count && record_pair_cmp(rows + count - 1, rows + count) >= 0)) return 0;
+        pos += rows[count++].len;
+    }
+    for (size_t i = 0; i < count; i++) {
+        const record_pair_row *r = rows + i;
+        const uint8_t *p = r->p;
+        size_t end, digits, dot, dir, lo, hi, source_len;
+        record_pair_row key;
+        if (r->len != r->path + 4 || r->path < 26 || memcmp(p + r->path - 4, ".pyc", 4)) continue;
+        end = r->path - 4;
+        digits = end;
+        while (digits && p[digits - 1] >= '0' && p[digits - 1] <= '9') digits--;
+        if (digits < 9 || digits == end || end - digits > RECORD_PAIR_TAG_MAX ||
+            memcmp(p + digits - 9, ".cpython-", 9)) continue;
+        if (taglen && (taglen != end - digits || memcmp(tag, p + digits, taglen))) continue;
+        dot = digits - 9;
+        dir = dot;
+        while (dir && p[dir - 1] != '/') dir--;
+        if (dir < 12 || !memcmp(p + dir, "/", 1) || memcmp(p + dir - 12, "__pycache__/", 12) ||
+            (dir > 12 && p[dir - 13] != '/')) continue;
+        if (dot == dir) continue;
+        memcpy(trial, p, dir - 12);
+        memcpy(trial + dir - 12, p + dir, dot - dir);
+        source_len = dot - 12 + 3;
+        memcpy(trial + source_len - 3, ".py", 3);
+        key.p = trial;
+        key.path = (uint16_t)source_len;
+        key.len = 0;
+        lo = 0; hi = count;
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (record_pair_cmp(rows + mid, &key) < 0) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo == count || record_pair_cmp(rows + lo, &key) || !record_pair_source(rows + lo) || mark[lo]) continue;
+        if (!taglen) {
+            taglen = end - digits;
+            memcpy(tag, p + digits, taglen);
+        }
+        mark[i] = 1; /* omitted cache */
+        mark[lo] = 2; /* source has an omitted cache */
+        paired++;
+    }
+    if (paired < RECORD_PAIR_MIN) return 0;
+    for (size_t i = 0; i < count; i++) {
+        const record_pair_row *r = rows + i;
+        if (mark[i] == 1) continue;
+        if (record_pair_source(r)) {
+            if (mark[i] == 2) mask[sources / 8] |= (uint8_t)(1u << (sources & 7));
+            sources++;
+        }
+        memcpy(compact + len, r->p, r->len);
+        len += r->len;
+    }
+    if (paired == sources) sources = 0; /* all sources paired, no mask */
+    masks = (sources + 7) / 8;
+    coded = record_encode(m, compact, len, scan, payload + RECORD_PAIR_HEADER + taglen + masks, &inner, 1, warm);
+    if (!coded) return 0;
+    bmp_store32(payload, (uint32_t)len);
+    payload[4] = (uint8_t)sources;
+    payload[5] = (uint8_t)(sources >> 8);
+    payload[6] = (uint8_t)taglen;
+    payload[7] = (uint8_t)(inner | (warm ? 128u : 0u));
+    memcpy(payload + RECORD_PAIR_HEADER, tag, taglen);
+    memcpy(payload + RECORD_PAIR_HEADER + taglen, mask, masks);
+    return RECORD_PAIR_HEADER + taglen + masks + coded;
 }
 
 /* Reuse the repeat scan for the structure and a direct-mapped dictionary.
@@ -1082,8 +1272,11 @@ static size_t frame_block(model *m, adapt_sizes sizes, uint8_t *block, size_t n,
     } else if (sizes.x86) {
         x86_forward(block, n);
     }
-    if (sizes.split && (payload_len = record_encode(m, block, n, scan, framed + ADAPT_BLOCK_HEADER_BYTES)) != 0) {
-        method = METHOD_RECORD;
+    if (sizes.split && (payload_len = record_pairs_encode(m, block, n, scan, framed + ADAPT_BLOCK_HEADER_BYTES)) != 0) {
+        method = METHOD_RECORD_PAIRS;
+    } else if (sizes.split && (payload_len = record_encode(m, block, n, scan, framed + ADAPT_BLOCK_HEADER_BYTES, &method, 0,
+                                                    n >= 32768 && !m->n ? 2 : 0)) != 0) {
+        /* record_encode selected the shorter number lane. */
     } else if (sizes.split && (payload_len = split_encode(m, block, n, scan, framed + ADAPT_BLOCK_HEADER_BYTES)) != 0) {
         method = METHOD_SPLIT;
     } else if (sizes.split && (payload_len = fields_encode(m, block, n, scan, framed + ADAPT_BLOCK_HEADER_BYTES)) != 0) {
