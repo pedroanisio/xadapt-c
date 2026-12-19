@@ -204,7 +204,7 @@ class SplitTest(CodecTest):
         encoded = self.run_codec("encode", "-", "--transform", "split", "-4", "--verify", data=raw)
         self.assertEqual(encoded.returncode, 0, encoded.stderr)
         packed = encoded.stdout
-        self.assertEqual(packed[8], 8)
+        self.assertIn(packed[8], (8, 11))
         self.assertEqual(struct.unpack_from("<I", packed, 17)[0], 300 * 32)
         self.assertEqual(self.run_codec("decode", "-", data=packed).stdout, raw)
         for offset in (17, 21, 25):
@@ -215,8 +215,46 @@ class SplitTest(CodecTest):
         for malformed in (b"00", b"4294967296", b"x"):
             data = raw.replace(b",0\r\n", b"," + malformed + b"\r\n", 1)
             other = self.run_codec("encode", "-", "-3", "--transform", "split", data=data)
-            self.assertNotEqual(other.stdout[8], 8)
+            self.assertNotIn(other.stdout[8], (8, 11))
             self.assertEqual(self.run_codec("decode", "-", data=other.stdout).stdout, data)
+
+    def test_record_number_lane_selection(self):
+        import base64
+        import hashlib
+        values = [base64.urlsafe_b64encode(hashlib.sha256(str(i).encode()).digest())[:-1]
+                  for i in range(160)]
+        # Duplicate hashes normally carry the same size; some deliberately
+        # disagree, including the upper uint32 bound. Both must restore.
+        raw = b"".join(b"pkg/%04d.py,sha256=" % i + values[i % 160] +
+                       b",%d\r\n" % ((i % 160) * 100 + 42 if i % 127 else 4294967295)
+                       for i in range(640))
+        result = self.run_codec("encode", "-", "-3", "--transform", "split", data=raw)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout[8], 11)
+        self.assertLess(len(result.stdout), 6876)  # method 8 at 09e3591
+        self.assertEqual(self.run_codec("decode", "-", data=result.stdout).stdout, raw)
+        proof = self.run_codec("encode", "-", "-4", "--transform", "split", "--verify", data=raw)
+        self.assertEqual(proof.returncode, 0, proof.stderr)
+        self.assertEqual(proof.stdout[8], 11)
+        for offset in (17, 21, 25):
+            for value in (0, 1, 0xffffffff):
+                damaged = bytearray(result.stdout)
+                struct.pack_into("<I", damaged, offset, value)
+                self.assert_failure(self.run_codec("decode", "-", data=damaged))
+
+        # With independent high-entropy sizes, the alternative can lose.
+        # Keep the legacy lane on ties or losses, including its exact
+        # bytes from the previous encoder (a method-8 compatibility pin).
+        rng = random.Random(1121)
+        raw = b"".join(b"pkg/%04d.dat,sha256=" % i +
+                       base64.urlsafe_b64encode(rng.randbytes(32))[:-1] +
+                       b",%d\r\n" % rng.randrange(2**31, 2**32) for i in range(256))
+        result = self.run_codec("encode", "-", "-3", "--transform", "split", data=raw)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout[8], 8)
+        self.assertEqual(hashlib.sha256(result.stdout).hexdigest(),
+                         "d9aedaf5cc0a609d7ad36cca56e010652c19766c11ffdcdc0f5f03430727d0d1")
+        self.assertEqual(self.run_codec("decode", "-", data=result.stdout).stdout, raw)
 
     def test_field_lanes(self):
         import uuid
@@ -257,7 +295,8 @@ class SplitTest(CodecTest):
             check(10, struct.pack("<II", 0, len(lane)) + lane)
         for lane in (b"\0", b"\0\0abc", b"\x01\0", b"\x02\xff\xff", b"\x15", b"\x1f",
                      b"x\x05\0\0", b"x\x04\x04", b"\0\0dir/\0x\x03\x01\x02"):
-            check(8, struct.pack("<III", 32, 4, len(lane)) + bytes(36) + lane)
+            for method in (8, 11):
+                check(method, struct.pack("<III", 32, 4, len(lane)) + bytes(36) + lane)
 
     def test_split_malformed(self):
         packed = (VECTORS / "split.adpt").read_bytes()

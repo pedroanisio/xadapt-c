@@ -161,17 +161,20 @@ static inline void record_number(record_tree *tree, arith_enc *e, uint32_t numbe
         arith_encode(e, (number >> i) & 1, 2048, 12);
 }
 
-static inline size_t record_decimal(record_tree *tree, arith *a, uint8_t digits[10]) {
+static inline int record_value(record_tree *tree, arith *a, uint32_t *value) {
     unsigned node = 1;
-    uint32_t value;
-    size_t length = 0;
     while (node < 64) {
         node = 2 * node + arith_decode(a, record_prob(tree, node), 12);
         tree->count[node]++;
     }
     if (node > 96) return 0;
-    value = node != 64;
-    for (unsigned i = 65; i < node; i++) value = (value << 1) | arith_decode(a, 2048, 12);
+    *value = node != 64;
+    for (unsigned i = 65; i < node; i++) *value = (*value << 1) | arith_decode(a, 2048, 12);
+    return 1;
+}
+
+static inline size_t record_digits(uint32_t value, uint8_t digits[10]) {
+    size_t length = 0;
     do {
         digits[length++] = (uint8_t)('0' + value % 10);
         value /= 10;
@@ -186,6 +189,84 @@ static inline size_t record_decimal(record_tree *tree, arith *a, uint8_t digits[
 #define RECORD_END 3u
 #define RECORD_SUFFIXES 7u
 static const char *const record_suffix[] = {"", ".py", ".pyi", ".h", ".hpp", ".pyc"};
+
+/* Method 11 differs from method 8 only in the number lane. File sizes
+ * share statistics by suffix. For a repeated digest, send a flag and
+ * omit the number when it equals the first occurrence's size. Even
+ * deliberately inconsistent RECORD files must restore exactly.
+ * The fixed-size index fits in the existing per-worker headroom. */
+typedef struct record_numbers {
+    record_tree length[RECORD_SUFFIXES];
+    uint16_t low[RECORD_SUFFIXES][32][2];
+    uint16_t same[2];
+    uint32_t first[ADAPT_BLOCK_BYTES / 32];
+} record_numbers;
+
+static inline void record_numbers_init(record_numbers *state) {
+    /* Every first[] entry is written before an in-range reference can
+     * read it. Do not touch the entire size index on a small block. */
+    memset(state, 0, offsetof(record_numbers, first));
+}
+
+static inline uint32_t record_pair_prob(const uint16_t count[2], unsigned prior) {
+    return 1 + (4094u * (count[1] + prior)) / (count[0] + count[1] + 2 * prior);
+}
+
+static inline void record_numbers_put(record_numbers *state, arith_enc *e, unsigned suffix,
+                                      unsigned type, size_t index, uint32_t value) {
+    record_tree *tree = &state->length[suffix];
+    unsigned bits = 0, node = 1;
+    if (type == 2) {
+        unsigned same = value == state->first[index];
+        arith_encode(e, same, record_pair_prob(state->same, 1), 12);
+        state->same[same]++;
+        if (same) return;
+    } else {
+        state->first[index] = value;
+    }
+    for (uint32_t v = value; v; v >>= 1) bits++;
+    for (int i = 5; i >= 0; i--) {
+        unsigned bit = (bits >> i) & 1;
+        arith_encode(e, bit, record_prob(tree, node), 12);
+        node = 2 * node + bit;
+        tree->count[node]++;
+    }
+    for (int i = (int)bits - 2; i >= 0; i--) {
+        uint16_t *count = state->low[suffix][i];
+        unsigned bit = (value >> i) & 1;
+        arith_encode(e, bit, record_pair_prob(count, 8), 12);
+        count[bit]++;
+    }
+}
+
+static inline int record_numbers_get(record_numbers *state, arith *a, unsigned suffix,
+                                     unsigned type, size_t index, uint32_t *value) {
+    record_tree *tree = &state->length[suffix];
+    unsigned node = 1;
+    if (type == 2) {
+        unsigned same = arith_decode(a, record_pair_prob(state->same, 1), 12);
+        state->same[same]++;
+        if (same) {
+            *value = state->first[index];
+            return 1;
+        }
+    }
+    while (node < 64) {
+        node = 2 * node + arith_decode(a, record_prob(tree, node), 12);
+        tree->count[node]++;
+    }
+    if (node > 96) return 0;
+    *value = node != 64;
+    for (int i = (int)node - 66; i >= 0; i--) {
+        uint16_t *count = state->low[suffix][i];
+        unsigned bit = arith_decode(a, record_pair_prob(count, 8), 12);
+        count[bit]++;
+        *value = (*value << 1) | bit;
+    }
+    if (type == 1) state->first[index] = *value;
+    return 1;
+}
+
 
 /* Stream tokens into the output block. Each block starts with empty
  * history. 256 is an end-of-stream sentinel, never a literal. */
@@ -217,7 +298,8 @@ static inline int token_begin(token_input *r, model *m, const uint8_t *p, size_t
     return 1;
 }
 
-static inline int record_decode(model *m, size_t raw, const uint8_t *p, size_t n, uint8_t *out) {
+static inline int record_decode(model *m, size_t raw, const uint8_t *p, size_t n, uint8_t *out, int extended) {
+    record_numbers number_state;
     record_tree tree = {{0}};
     token_input r = {0};
     arith numbers;
@@ -231,7 +313,8 @@ static inline int record_decode(model *m, size_t raw, const uint8_t *p, size_t n
     r.left = le32(p + 8);
     p += RECORD_HEADER;
     n -= RECORD_HEADER;
-    if (!side || side % 32 || side > n || sizes < 4 || sizes > n - side || !r.left || r.left > raw) return 0;
+    if (!side || side % 32 || side > ADAPT_BLOCK_BYTES || side > n || sizes < 4 || sizes > n - side || !r.left || r.left > raw) return 0;
+    if (extended) record_numbers_init(&number_state);
     arith_init(&numbers, p + side, sizes);
     coded = n - side - sizes;
     if (!token_begin(&r, m, p + side + sizes, coded)) return 0;
@@ -302,6 +385,7 @@ static inline int record_decode(model *m, size_t raw, const uint8_t *p, size_t n
         } else {
             size_t offset = used;
             uint8_t digits[10];
+            uint32_t value;
             if (type == 2) {
                 unsigned lo = token_get(&r);
                 unsigned hi = token_get(&r);
@@ -311,8 +395,11 @@ static inline int record_decode(model *m, size_t raw, const uint8_t *p, size_t n
                 if (used == side) return 0;
                 used += 32;
             }
-            len = record_decimal(&tree, &numbers, digits);
-            if (!len || 54 + len > raw - pos) return 0;
+            if (extended) {
+                if (!record_numbers_get(&number_state, &numbers, suffix, type, offset / 32, &value)) return 0;
+            } else if (!record_value(&tree, &numbers, &value)) return 0;
+            len = record_digits(value, digits);
+            if (54 + len > raw - pos) return 0;
             out[pos++] = ',';
             split_render(out + pos, p + offset, SPLIT_SHA);
             pos += 50;

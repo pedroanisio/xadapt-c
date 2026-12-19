@@ -167,6 +167,8 @@ static const uint32_t FAST_SETS[ADAPT_FAST_SETS] = {KEEP2(H_O2, H_CLASS), KEEP2(
 #define FINAL_SETS (3 * 2 * 256)
 #define APM_BUCKETS 33
 #define APM_CONTEXTS (1u << 16)
+/* Two uint16_t indexes for the split profile's densely stored calibration rows. */
+#define APM_SPLIT_INDEX_BYTES ((uint64_t)2 * APM_CONTEXTS * sizeof(uint16_t))
 /* Rows of the second estimation stage: the max profile keys it by ten
  * bits of the order-2 hash (nine under the compact side tables), the
  * normal profile by eight. */
@@ -226,6 +228,7 @@ static const char *const CONTEXT_NAMES[HASHED] = {"o1",    "o2",     "o3",      
 #define METHOD_SPLIT 7
 #define METHOD_RECORD 8
 #define METHOD_FIELDS 10
+#define METHOD_RECORD_NUMBERS 11
 #define TRAILER_PAYLOAD 12
 /* Slots of the encoder's per-block repeat scan; counted in the workspace
  * bound the two sides share. */
