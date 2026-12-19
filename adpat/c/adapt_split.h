@@ -493,14 +493,8 @@ static inline int record_warm_decode(model *m, size_t raw, const uint8_t *p, siz
  * a generated cache path must match a literal empty-field row. The
  * interpreter tag is stored, not inferred from the decoder's host. */
 #define RECORD_PAIR_HEADER 8u
-#define RECORD_PAIR_ROWS 8192u
 #define RECORD_PAIR_TAG_MAX 8u
 #define RECORD_PAIR_MIN 24u
-typedef struct record_pair_row {
-    const uint8_t *p;
-    uint16_t path, len;
-} record_pair_row;
-
 static inline int record_pair_read(record_pair_row *row, const uint8_t *p, size_t n) {
     const uint8_t *end = memchr(p, '\n', n), *comma;
     size_t path, len;
@@ -558,8 +552,8 @@ static inline size_t record_pair_render(const record_pair_row *r, const uint8_t 
 }
 
 static inline int record_pair_decode(model *m, size_t raw, const uint8_t *p, size_t n, uint8_t *out) {
-    uint8_t compact[ADAPT_BLOCK_BYTES], made[ADAPT_BLOCK_BYTES];
-    record_pair_row rows[RECORD_PAIR_ROWS];
+    uint8_t *compact = m->pair_workspace->compact, *made = m->pair_workspace->made;
+    record_pair_row *rows = m->pair_workspace->rows;
     size_t reduced, taglen, bits, masks, pos = 0, used = 0, count = 0, bit = 0, wrote = 0;
     const uint8_t *tag, *mask;
     unsigned inner, warm;

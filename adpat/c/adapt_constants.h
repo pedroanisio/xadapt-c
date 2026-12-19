@@ -12,6 +12,19 @@
  * Model constants
  * --------------------------------------------------------------------- */
 
+/* Split RECORD reconstruction uses bounded, model-owned heap workspace,
+ * never a large automatic array in a codec or verifier thread. */
+#define RECORD_PAIR_ROWS 8192u
+typedef struct record_pair_row {
+    const uint8_t *p;
+    uint16_t path, len;
+} record_pair_row;
+typedef struct record_pair_workspace {
+    uint8_t compact[ADAPT_BLOCK_BYTES], made[ADAPT_BLOCK_BYTES];
+    record_pair_row rows[RECORD_PAIR_ROWS];
+    uint8_t mark[RECORD_PAIR_ROWS];
+} record_pair_workspace;
+
 #define TABLE_LOG_MIN 10
 #define TABLE_LOG_MAX 26
 #define MATCH_LOG_MIN 10

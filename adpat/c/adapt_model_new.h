@@ -48,6 +48,10 @@ static inline model *model_new_policy(adapt_sizes sizes, int legacy_model2) {
         if (m->adaptive == NULL) { model_free(m); return NULL; }
         adaptive_init(m->adaptive, sizes.adaptive);
     }
+    if (sizes.split) {
+        m->pair_workspace = malloc(sizeof(*m->pair_workspace));
+        if (m->pair_workspace == NULL) { model_free(m); return NULL; }
+    }
     state_table_init(&m->states);
     /* stretch: the inverse of squash, by table */
     pi = 0;

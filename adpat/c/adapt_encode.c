@@ -1114,8 +1114,8 @@ fragment:
  * derived empty cache row; no model training on a declined transform. */
 static size_t record_pairs_encode(model *m, const uint8_t *block, size_t n, uint32_t *scan,
                                   uint8_t *payload) {
-    record_pair_row rows[RECORD_PAIR_ROWS];
-    uint8_t mark[RECORD_PAIR_ROWS] = {0}, compact[ADAPT_BLOCK_BYTES];
+    record_pair_row *rows = m->pair_workspace->rows;
+    uint8_t *mark = m->pair_workspace->mark, *compact = m->pair_workspace->compact;
     uint8_t tag[RECORD_PAIR_TAG_MAX], trial[1024], mask[RECORD_PAIR_ROWS / 8] = {0};
     size_t count = 0, pos = 0, taglen = 0, paired = 0, sources = 0, len = 0, coded, masks;
     uint8_t inner;
@@ -1130,6 +1130,7 @@ static size_t record_pairs_encode(model *m, const uint8_t *block, size_t n, uint
         }
         if (!p) return 0;
     }
+    memset(mark, 0, RECORD_PAIR_ROWS);
     while (pos < n) {
         if (count == RECORD_PAIR_ROWS || !record_pair_read(rows + count, block + pos, n - pos) ||
             (count && record_pair_cmp(rows + count - 1, rows + count) >= 0)) return 0;

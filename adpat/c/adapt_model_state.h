@@ -236,6 +236,7 @@ typedef struct model {
     void *arena_base;
     size_t arena_len;
     adaptive_model *adaptive;
+    record_pair_workspace *pair_workspace;
 } model;
 
 /* The split calibration rows are densely stored and typically cached.
@@ -266,6 +267,7 @@ static inline void model_free(model *m) {
 #endif
     }
     free(m->adaptive);
+    free(m->pair_workspace);
     free(m);
 }
 

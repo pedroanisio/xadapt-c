@@ -318,6 +318,46 @@ class SplitTest(CodecTest):
                 self.assertNotEqual(packed.stdout[8], 12)
                 self.assertEqual(self.run_codec("decode", "-", data=packed.stdout).stdout, bad)
 
+    @unittest.skipUnless(sys.platform.startswith("linux") or sys.platform == "darwin",
+                         "POSIX stack limit")
+    def test_record_on_small_stack(self):
+        import base64
+        import resource
+
+        def small_stack():
+            _, hard = resource.getrlimit(resource.RLIMIT_STACK)
+            limit = 512 << 10
+            if hard != resource.RLIM_INFINITY:
+                limit = min(hard, limit)
+            resource.setrlimit(resource.RLIMIT_STACK, (limit, hard))
+
+        def run(*args, data=None):
+            return subprocess.run([str(CADAPT), *map(str, args)],
+                                  input=data, capture_output=True, timeout=TIMEOUT,
+                                  preexec_fn=small_stack)
+
+        # A regular verified encode must not reserve split-only stack
+        # buffers, even when the compiler inlines the block dispatch.
+        normal = self.root / "normal.adpt"
+        encoded = run("encode", self.source, "-o", normal, "--verify")
+        self.assertEqual(encoded.returncode, 0, encoded.stderr)
+
+        # A split pair block must fit both the encode and decode stack.
+        rng = random.Random(4078)
+        rows = []
+        for i in range(128):
+            stem = b"pkg/item_%04d" % i
+            rows.append(stem + b".py,sha256=" +
+                        base64.urlsafe_b64encode(rng.randbytes(32))[:-1] + b",%d\r\n" % i)
+            rows.append(b"pkg/__pycache__/" + b"item_%04d" % i + b".cpython-315.pyc,,\r\n")
+        raw = b"".join(sorted(rows, key=lambda r: r.split(b",", 1)[0]))
+        encoded = run("encode", "-", "-4", "--verify", "--transform", "split", data=raw)
+        self.assertEqual(encoded.returncode, 0, encoded.stderr)
+        self.assertEqual(encoded.stdout[8], 12)
+        restored = run("decode", "-", data=encoded.stdout)
+        self.assertEqual(restored.returncode, 0, restored.stderr)
+        self.assertEqual(restored.stdout, raw)
+
     def test_record_cold_prior(self):
         import base64
         rng = random.Random(3091)
