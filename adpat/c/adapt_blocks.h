@@ -13,23 +13,23 @@
  * --------------------------------------------------------------------- */
 
 static uint32_t predict_adaptive(model *m) {
-    uint32_t base = m->max ? predict_impl(m, 0, 1, 0, 0) : predict_impl(m, 0, 0, 0, 0);
+    uint32_t base = m->max ? predict_impl(m, 0, 1, 0, 0, 0) : predict_impl(m, 0, 0, 0, 0, 0);
     return adaptive_predict(m->adaptive, base, m->stretch[base], m->squashed, m->c8, m->c0, m->bitpos);
 }
 static void update_adaptive(model *m, uint32_t bit) {
     adaptive_update(m->adaptive, bit);
-    if (m->max) update_impl(m, bit, 0, 1, 0, 0);
-    else update_impl(m, bit, 0, 0, 0, 0);
+    if (m->max) update_impl(m, bit, 0, 1, 0, 0, 0);
+    else update_impl(m, bit, 0, 0, 0, 0, 0);
 }
 #if ADAPT_X86_V3
 static ADAPT_TARGET_V3 uint32_t predict_adaptive_v3(model *m) {
-    uint32_t base = m->max ? predict_impl(m, 0, 1, 1, 0) : predict_impl(m, 0, 0, 1, 0);
+    uint32_t base = m->max ? predict_impl(m, 0, 1, 1, 0, 0) : predict_impl(m, 0, 0, 1, 0, 0);
     return adaptive_predict(m->adaptive, base, m->stretch[base], m->squashed, m->c8, m->c0, m->bitpos);
 }
 static ADAPT_TARGET_V3 void update_adaptive_v3(model *m, uint32_t bit) {
     adaptive_update(m->adaptive, bit);
-    if (m->max) update_impl(m, bit, 0, 1, 1, 0);
-    else update_impl(m, bit, 0, 0, 1, 0);
+    if (m->max) update_impl(m, bit, 0, 1, 1, 0, 0);
+    else update_impl(m, bit, 0, 0, 1, 0, 0);
 }
 #endif
 
@@ -41,11 +41,13 @@ typedef void (*update_fn)(model *m, uint32_t bit);
 #if ADAPT_X86_V3
 #define ADAPT_PROFILE(m, predict_p, update_p)                                                                       \
     predict_fn predict_p = (m)->adaptive ? ((m)->cpu_v3 ? predict_adaptive_v3 : predict_adaptive)                    \
+                           : (m)->mid    ? ((m)->cpu_v3 ? predict_mid_v3 : predict_mid) \
                            : (m)->fast   ? predict_fast                                                              \
                            : (m)->max    ? ((m)->model2 ? ((m)->cpu_v3 ? predict_max2_v3 : predict_max2)               \
                                                         : ((m)->cpu_v3 ? predict_max_v3 : predict_max))              \
                                          : ((m)->cpu_v3 ? predict_v3 : predict);                                    \
     update_fn update_p = (m)->adaptive ? ((m)->cpu_v3 ? update_adaptive_v3 : update_adaptive)                        \
+                         : (m)->mid    ? ((m)->cpu_v3 ? update_mid_v3 : update_mid) \
                          : (m)->fast   ? update_fast                                                                  \
                          : (m)->max    ? ((m)->model2 ? ((m)->cpu_v3 ? update_max2_v3 : update_max2)                  \
                                                       : ((m)->cpu_v3 ? update_max_v3 : update_max))                  \
@@ -53,10 +55,12 @@ typedef void (*update_fn)(model *m, uint32_t bit);
 #else
 #define ADAPT_PROFILE(m, predict_p, update_p)                                                   \
     predict_fn predict_p = (m)->adaptive ? predict_adaptive                                              \
+                           : (m)->mid    ? predict_mid                                                       \
                            : (m)->fast   ? predict_fast                                                  \
                            : (m)->max    ? ((m)->model2 ? predict_max2 : predict_max)                    \
                                          : predict;                                                      \
     update_fn update_p = (m)->adaptive ? update_adaptive                                                 \
+                         : (m)->mid    ? update_mid                                                        \
                          : (m)->fast   ? update_fast                                                      \
                          : (m)->max    ? ((m)->model2 ? update_max2 : update_max)                        \
                                        : update

@@ -28,7 +28,7 @@ static inline size_t apm_dense(uint16_t (*table)[APM_BUCKETS], uint16_t *index,
     return row;
 }
 
-static inline ADAPT_ALWAYS_INLINE uint32_t predict_impl(model *m, const int fast, const int max, const int v3, const int m2) {
+static inline ADAPT_ALWAYS_INLINE uint32_t predict_impl(model *m, const int fast, const int max, const int v3, const int m2, const int mid) {
     size_t node = m->node & (BLOCK - 1);
     const int16_t *st = m->stretch;
     size_t i, mstate, ctx, j, key;
@@ -111,6 +111,13 @@ static inline ADAPT_ALWAYS_INLINE uint32_t predict_impl(model *m, const int fast
         }
         return (uint32_t)p;
     }
+    if (!fast && !max && mid) {
+        /* the mid profile: the first arbiter alone is the verdict, the
+         * estimation stages take it as they take the final arbiter's */
+        m->pmix = m->squashed[dot(m->weights + m->wset * ARBITER_STRIDE(fast, max), m->st, LANES(fast, max), v3) + 2047];
+        m->pfinal = m->pmix;
+        goto estimate;
+    }
     /* second arbiter: weights by the previous byte; third and fourth: by
      * eight bits of the order-2 hash (slot 1 holds order-2 under every
      * set) and of the word hash, each with the partial byte */
@@ -125,13 +132,6 @@ static inline ADAPT_ALWAYS_INLINE uint32_t predict_impl(model *m, const int fast
         }
     }
     m->wset4 = m->wset4_row + (m->c0 & 255);
-    if (!fast && !max && m->mid) {
-        /* the mid profile: the first arbiter alone is the verdict, the
-         * estimation stages take it as they take the final arbiter's */
-        m->pmix = m->squashed[dot(m->weights + m->wset * ARBITER_STRIDE(fast, max), m->st, LANES(fast, max), v3) + 2047];
-        m->pfinal = m->pmix;
-        goto estimate;
-    }
     if (m2) {
         /* model2: the int16 arbiters, and the fifth keyed by the bytes
          * since a space and the previous byte's class */
@@ -249,37 +249,46 @@ estimate:
 }
 
 static uint32_t predict(model *m) {
-    return predict_impl(m, 0, 0, 0, 0);
+    return predict_impl(m, 0, 0, 0, 0, m->mid);
 }
 
 /* The max profile's path, compiled like the normal one; the second max
  * model's beside it. */
+static uint32_t predict_mid(model *m) {
+    return predict_impl(m, 0, 0, 0, 0, 1);
+}
+#if ADAPT_X86_V3
+static ADAPT_TARGET_V3 uint32_t predict_mid_v3(model *m) {
+    return predict_impl(m, 0, 0, 1, 0, 1);
+}
+#endif
+
 static uint32_t predict_max(model *m) {
-    return predict_impl(m, 0, 1, 0, 0);
+    return predict_impl(m, 0, 1, 0, 0, m->mid);
 }
 
 static uint32_t predict_max2(model *m) {
-    return predict_impl(m, 0, 1, 0, 1);
+    return predict_impl(m, 0, 1, 0, 1, m->mid);
 }
 
 #if ADAPT_X86_V3
 static ADAPT_TARGET_V3 uint32_t predict_v3(model *m) {
-    return predict_impl(m, 0, 0, 1, 0);
+    return predict_impl(m, 0, 0, 1, 0, m->mid);
 }
 
 static ADAPT_TARGET_V3 uint32_t predict_max_v3(model *m) {
-    return predict_impl(m, 0, 1, 1, 0);
+    return predict_impl(m, 0, 1, 1, 0, m->mid);
 }
 
 static ADAPT_TARGET_V3 uint32_t predict_max2_v3(model *m) {
-    return predict_impl(m, 0, 1, 1, 1);
+    return predict_impl(m, 0, 1, 1, 1, m->mid);
 }
 #endif
 
 /* Fast uses a short scalar path: its few lanes do not amortize the
  * widening-multiply setup. It has a single baseline instantiation. */
 static uint32_t predict_fast(model *m) {
-    return predict_impl(m, 1, 0, 0, 0);
+    return predict_impl(m, 1, 0, 0, 0, m->mid);
 }
 
 /* The lines the second nibble's claims will take when the nibble is
@@ -316,7 +325,7 @@ static inline int recall_names_byte(const model *m) {
 
 /* Learn from `bit`, which must be the bit predict() was asked about. The
  * body, as for predict_impl. */
-static inline ADAPT_ALWAYS_INLINE void update_impl(model *m, uint32_t bit, const int fast, const int max, const int v3, const int m2) {
+static inline ADAPT_ALWAYS_INLINE void update_impl(model *m, uint32_t bit, const int fast, const int max, const int v3, const int m2, const int mid) {
     int32_t target, g, v;
     uint16_t *row;
     size_t j, node, o0_blk, i;
@@ -332,15 +341,15 @@ static inline ADAPT_ALWAYS_INLINE void update_impl(model *m, uint32_t bit, const
          * stage's 17 MiB, so a set or row is rarely still in cache. */
         size_t c0n = (m->c0 << 1) | bit;
         size_t wbytes = m2 ? sizeof(int16_t) : sizeof(int32_t);
-        const char *w3 = m->mid ? NULL : m2 ? (const char *)(m->w16_3 + (m->wset3 - (m->c0 & 255) + c0n) * ARBITER_STRIDE(0, max))
+        const char *w3 = mid ? NULL : m2 ? (const char *)(m->w16_3 + (m->wset3 - (m->c0 & 255) + c0n) * ARBITER_STRIDE(0, max))
                             : (const char *)(m->weights3 + (m->wset3 - (m->c0 & 255) + c0n) * ARBITER_STRIDE(0, max));
-        const char *w4 = m->mid ? NULL : m2 ? (const char *)(m->w16_4 + (m->wset4_row + c0n) * ARBITER_STRIDE(0, max))
+        const char *w4 = mid ? NULL : m2 ? (const char *)(m->w16_4 + (m->wset4_row + c0n) * ARBITER_STRIDE(0, max))
                             : (const char *)(m->weights4 + (m->wset4_row + c0n) * ARBITER_STRIDE(0, max));
         const char *w1 = m2 ? (const char *)(m->w16 + (m->wset - (m->c0 & 255) + c0n) * ARBITER_STRIDE(fast, max))
                             : (const char *)(m->weights + (m->wset - (m->c0 & 255) + c0n) * ARBITER_STRIDE(fast, max));
         size_t k;
         for (k = 0; k < (size_t)ARBITER_STRIDE(0, max) * wbytes; k += 64) {
-            if (!m->mid) {
+            if (!mid) {
                 ADAPT_PREFETCH(w3 + k);
                 ADAPT_PREFETCH(w4 + k);
             }
@@ -377,7 +386,7 @@ static inline ADAPT_ALWAYS_INLINE void update_impl(model *m, uint32_t bit, const
     } else {
         int32_t *w = m->weights + m->wset * ARBITER_STRIDE(fast, max);
         train(w, w + LANES(fast, max), m->st, LANES(fast, max), target - m->pmix, m->mixer_rate);
-        if (!fast && !m->mid) {
+        if (!fast && !mid) {
             int32_t *w2 = m->weights2 + m->wset2 * ARBITER_STRIDE(0, max);
             int32_t *w3 = m->weights3 + m->wset3 * ARBITER_STRIDE(0, max);
             int32_t *w4 = m->weights4 + m->wset4 * ARBITER_STRIDE(0, max);
@@ -387,7 +396,7 @@ static inline ADAPT_ALWAYS_INLINE void update_impl(model *m, uint32_t bit, const
         }
     }
     if (!fast) {
-        if (!m->mid) {
+        if (!mid) {
             train(m->wfinal[m->wsetf].w, &m->wfinal[m->wsetf].n, m->stf, FINAL_INPUTS_ON(m, m2), target - m->pfinal, m->mixer_rate);
         }
         /* secondary estimation: move both neighbours toward the outcome,
@@ -520,33 +529,42 @@ static inline ADAPT_ALWAYS_INLINE void update_impl(model *m, uint32_t bit, const
 }
 
 static void update(model *m, uint32_t bit) {
-    update_impl(m, bit, 0, 0, 0, 0);
+    update_impl(m, bit, 0, 0, 0, 0, m->mid);
 }
 
+static void update_mid(model *m, uint32_t bit) {
+    update_impl(m, bit, 0, 0, 0, 0, 1);
+}
+#if ADAPT_X86_V3
+static ADAPT_TARGET_V3 void update_mid_v3(model *m, uint32_t bit) {
+    update_impl(m, bit, 0, 0, 1, 0, 1);
+}
+#endif
+
 static void update_max(model *m, uint32_t bit) {
-    update_impl(m, bit, 0, 1, 0, 0);
+    update_impl(m, bit, 0, 1, 0, 0, m->mid);
 }
 
 static void update_max2(model *m, uint32_t bit) {
-    update_impl(m, bit, 0, 1, 0, 1);
+    update_impl(m, bit, 0, 1, 0, 1, m->mid);
 }
 
 #if ADAPT_X86_V3
 static ADAPT_TARGET_V3 void update_v3(model *m, uint32_t bit) {
-    update_impl(m, bit, 0, 0, 1, 0);
+    update_impl(m, bit, 0, 0, 1, 0, m->mid);
 }
 
 static ADAPT_TARGET_V3 void update_max_v3(model *m, uint32_t bit) {
-    update_impl(m, bit, 0, 1, 1, 0);
+    update_impl(m, bit, 0, 1, 1, 0, m->mid);
 }
 
 static ADAPT_TARGET_V3 void update_max2_v3(model *m, uint32_t bit) {
-    update_impl(m, bit, 0, 1, 1, 1);
+    update_impl(m, bit, 0, 1, 1, 1, m->mid);
 }
 #endif
 
 static void update_fast(model *m, uint32_t bit) {
-    update_impl(m, bit, 1, 0, 0, 0);
+    update_impl(m, bit, 1, 0, 0, 0, m->mid);
 }
 
 #endif /* ADAPT_MODEL_BIT_H */

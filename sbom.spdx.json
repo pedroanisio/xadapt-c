@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "adapt-0.14.0",
-  "documentNamespace": "urn:uuid:09a193f5-57c4-55c3-9831-648e5fe69f0d",
+  "documentNamespace": "urn:uuid:1498b022-c679-5d97-bfad-d80773086e46",
   "creationInfo": {
-    "created": "2026-12-19T00:53:00Z",
+    "created": "2026-12-19T22:07:08Z",
     "creators": [
       "Tool: tools/provenance.py",
       "Person: Pedro Anisio de Luna e Silva"
@@ -22,7 +22,7 @@
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": true,
       "packageVerificationCode": {
-        "packageVerificationCodeValue": "46e6c287de82d80c151c0e5581c01b74cc35a980"
+        "packageVerificationCodeValue": "3557b20a9d2e573f36e378f81fc6d668c6067b41"
       },
       "hasFiles": [
         "SPDXRef-File-adapt-h",
@@ -194,11 +194,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "1415df99ea12ba695d52a67f13eef4af21feeaea"
+          "checksumValue": "0c9d2fb82aee43502a8f3c33e56deb7770478d49"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "d7216bc63347ed38d665c75c8fd17d4c3e3c3bb23b5ff4befddbf878678c88ba"
+          "checksumValue": "0be8653b91e275ef9891017f81f8285e2ba33526aa1e12b4e7b5a1243b7ace12"
         }
       ],
       "licenseConcluded": "MIT",
@@ -326,11 +326,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "ff3dd2794581b61325669d57ccc8b4da3b91133d"
+          "checksumValue": "d31ea890577ece59456156956a8986ce805d30b1"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "3892f8f8e7ae097cd0c03f3e6b7470f9f417d0b31dfdbf81317d7ad1f1996d4e"
+          "checksumValue": "3c8f3aafcda02d879bd9c66af394f14bc4223e9fb5c28ec4503711ad6a31f079"
         }
       ],
       "licenseConcluded": "MIT",
@@ -370,11 +370,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "981550ff38471ae8522595691a7617e8936eed1e"
+          "checksumValue": "b84ff8337f23df59bf543305a19d8b5527df8a45"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "a2b3607a2d5b9eda25c27da1423538d4b5a681d9e6e9a5ada8b9c32660160a6f"
+          "checksumValue": "16b8069fc0a54d970d1beadba44e9e78294ef64a0891c7520e3ff1d9bb8189c9"
         }
       ],
       "licenseConcluded": "MIT",

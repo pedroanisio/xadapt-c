@@ -3,6 +3,7 @@ whole command surface driven once, and — on the committed vectors — the
 exact messages and reports each command gives, the bytes `info` describes,
 and the file a pipe and a file encode to."""
 
+import hashlib
 import os
 import random
 import re
@@ -255,6 +256,27 @@ class SplitTest(CodecTest):
         self.assertEqual(hashlib.sha256(result.stdout).hexdigest(),
                          "d9aedaf5cc0a609d7ad36cca56e010652c19766c11ffdcdc0f5f03430727d0d1")
         self.assertEqual(self.run_codec("decode", "-", data=result.stdout).stdout, raw)
+
+    def test_record_alias_ring_byte_compatibility(self):
+        # More than 256 names, duplicate stems with newest aliases,
+        # and short stems which advance the ring without being indexed.
+        import base64
+        rng = random.Random(7091)
+        raw = bytearray()
+        for i in range(520):
+            stem = b"stem_%03d" % (i % 271)
+            raw += b"pkg/cache/" + stem + b".cpython-314.pyc,,\r\n"
+            if i % 3 == 0:
+                raw += b"pkg/cache2/" + stem + b".cpython-314.pyc,,\r\n"
+            if i % 7 == 0:
+                raw += b"pkg/x.pyc,,\r\n"
+            raw += b"pkg/" + stem + b".py,sha256=" + base64.urlsafe_b64encode(rng.randbytes(32))[:-1] + b",%d\r\n" % (i * 256 + 1)
+        packed = self.run_codec("encode", "-", "-3", "--transform", "split", data=bytes(raw))
+        self.assertEqual(packed.returncode, 0, packed.stderr)
+        self.assertEqual(packed.stdout[8], 11)
+        self.assertEqual(hashlib.sha256(packed.stdout).hexdigest(),
+                         "f2d01ced6111ad8378da42cfe09bf017c80e159d24610176b4f6fc7374f304b0")
+        self.assertEqual(self.run_codec("decode", "-", data=packed.stdout).stdout, raw)
 
     def test_field_lanes(self):
         import uuid

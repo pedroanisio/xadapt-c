@@ -117,3 +117,22 @@ peak RSS (KiB) via a small wait4 launcher. A summary sums per-file median
 times, identical archive sizes and the largest peak RSS. The full CSV
 preserves each run, input hash and archive hash. Shared-host timings are
 relative observations, not the locked reference-host throughput floor.
+
+
+To reduce scheduler variation, run both paired comparisons on the same
+available logical CPU (for example, prefix both commands with
+`taskset -c 3`). Avoid concurrent workloads. Keep the original/default
+and merged/split CSVs for the same candidate binary, then run the
+explicit RECORD promotion gate:
+
+```sh
+python3 bench/record_gate.py --against-main record-vs-main.csv \
+  --against-original record-vs-original.csv
+```
+
+It rejects incomplete, mismatched, non-deterministic or inexact runs.
+Each corpus must reach at least 5% smaller archives, 3x encode and 5x
+decode CPU speed, and 60% lower peak encode and decode RSS against
+the original profile. No aggregate metric may regress against the merged
+split baseline. The command exits nonzero on failure. This separate
+local gate does not replace the general corpus or reference-host CI.

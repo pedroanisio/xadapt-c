@@ -254,6 +254,12 @@ add 256 KiB to the conservative model-memory bound. Sparse rows are
 especially useful when the modeled path lane is much smaller than the
 raw input. Other profiles keep their original calibration layout.
 
+The mid predictor has its own compile-time dispatch in both scalar and
+x86-64-v3 paths; unused arbiter keys are not computed. RECORD alias lookup
+uses a hashed index over the same 256-entry ring (newest exact stem
+first), not a linear scan. Neither changes the coded bytes or the format.
+
+
 #### Method 10
 
 The header and lane lengths follow method 7. The binary section may be

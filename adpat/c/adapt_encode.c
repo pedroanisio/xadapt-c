@@ -874,6 +874,54 @@ static size_t fields_encode(model *m, const uint8_t *block, size_t n, uint32_t *
     return SPLIT_HEADER + used + coded;
 }
 
+/* The 256-name RECORD history is a ring, and each bucket is newest
+ * first. A lookup proves the complete stem bytes, so hash collisions
+ * cannot change the chosen alias or its backward distance. */
+typedef struct record_alias_index {
+    uint16_t head[256], next[256], prev[256];
+    uint8_t bucket[256];
+    uint32_t starts[256];
+    uint8_t lengths[256];
+    size_t names;
+} record_alias_index;
+
+static unsigned record_alias_bucket(const uint8_t *stem, size_t n) {
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++) h = (h ^ stem[i]) * 16777619u;
+    return (h ^ (h >> 16)) & 255u;
+}
+
+static void record_alias_add(record_alias_index *a, const uint8_t *block, size_t start, size_t width) {
+    size_t slot = a->names++ & 255, id = slot + 1;
+    unsigned b;
+    if (a->lengths[slot]) {
+        size_t prev = a->prev[slot], next = a->next[slot];
+        if (prev) a->next[prev - 1] = (uint16_t)next;
+        else a->head[a->bucket[slot]] = (uint16_t)next;
+        if (next) a->prev[next - 1] = (uint16_t)prev;
+    }
+    a->lengths[slot] = width >= 3 && width <= 255 ? (uint8_t)width : 0;
+    if (!a->lengths[slot]) return;
+    a->starts[slot] = (uint32_t)start;
+    b = record_alias_bucket(block + start, width);
+    a->bucket[slot] = (uint8_t)b;
+    a->prev[slot] = 0;
+    a->next[slot] = a->head[b];
+    if (a->head[b]) a->prev[a->head[b] - 1] = (uint16_t)id;
+    a->head[b] = (uint16_t)id;
+}
+
+static int record_alias_find(const record_alias_index *a, const uint8_t *block, size_t start, size_t width) {
+    size_t id;
+    if (width < 3 || width > 255) return -1;
+    for (id = a->head[record_alias_bucket(block + start, width)]; id; id = a->next[id - 1]) {
+        size_t slot = id - 1;
+        if (a->lengths[slot] == width && !memcmp(block + a->starts[slot], block + start, width))
+            return (int)((a->names - 1 - slot) & 255);
+    }
+    return -1;
+}
+
 /* Sorted path,sha256=...,size records. Reuse scan for the digest index,
  * number stream and path tokens. Declining a block never trains the model. */
 static size_t record_encode(model *m, const uint8_t *block, size_t n, uint32_t *scan, uint8_t *payload, uint8_t *method) {
@@ -885,9 +933,8 @@ static size_t record_encode(model *m, const uint8_t *block, size_t n, uint32_t *
     uint8_t *numbers = (uint8_t *)(scan + RECORD_SLOTS), *tokens = numbers + NUMBER_BYTES;
     const size_t cap = (SCAN_SLOTS - RECORD_SLOTS) * sizeof(*scan) - NUMBER_BYTES;
     uint8_t *side = payload + RECORD_HEADER;
-    uint32_t starts[256];
-    uint8_t lengths[256];
-    size_t i = 0, used = 0, len = 0, prefix = 0, dir = 0, names = 0, sizes, coded;
+    record_alias_index aliases = {0};
+    size_t i = 0, used = 0, len = 0, prefix = 0, dir = 0, sizes, coded;
     size_t extension = 0, extlen = 0;
     int precise;
     if (n < 4096 || !memchr(block, '\n', 1024)) return 0;
@@ -968,17 +1015,13 @@ static size_t record_encode(model *m, const uint8_t *block, size_t n, uint32_t *
             }
             extension = stem;
             extlen = comma - stem;
-            starts[names & 255] = (uint32_t)start;
-            lengths[names++ & 255] = width > 255 ? 0 : (uint8_t)width;
-        } else if (width >= 3 && width <= 255) {
-            for (unsigned back = 0; back < 256 && back < names; back++) {
-                size_t slot = (names - back - 1) & 255;
-                if (lengths[slot] == width && !memcmp(block + starts[slot], block + start, width)) {
-                    tokens[len++] = RECORD_ALIAS;
-                    tokens[len++] = (uint8_t)back;
-                    start = stem;
-                    break;
-                }
+            record_alias_add(&aliases, block, start, width);
+        } else {
+            int back = record_alias_find(&aliases, block, start, width);
+            if (back >= 0) {
+                tokens[len++] = RECORD_ALIAS;
+                tokens[len++] = (uint8_t)back;
+                start = stem;
             }
         }
         memcpy(tokens + len, block + start, stop - start);
