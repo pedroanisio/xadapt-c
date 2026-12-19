@@ -27,7 +27,7 @@ cadapt \- compress and decompress files and folders with the adapt context-mixin
 .RB [ \-\-adaptive
 .BR rates | sparse | retained | auto ]
 .RB [ \-\-transform
-.BR bmp | text | none ]
+.BR bmp | text | split | none ]
 .br
 .B cadapt decode
 .I input
@@ -100,13 +100,17 @@ spools the input once, encodes the eligible base/adaptive/BMP candidates and
 keeps the smallest complete output. Ties favor the earlier candidate. Up to
 eight sequential encodes use temporary disk for input and two containers.
 .TP
-.BR \-\-transform " " bmp | text | none
+.BR \-\-transform " " bmp | text | split | none
 BMP applies reversible color and row residuals to eligible uncompressed 24-bit
 BMP data. Headers, padding and unmatched bytes remain unchanged.
 Text builds a dictionary causally from repeated words in the input. Eligible
 text of known length at least 8 MiB uses it automatically; an unknown-length
 pipe needs an explicit request. None disables automatic transforms.
 Text cannot be combined with adaptive predictors or BMP transformation.
+Split selects the mid predictor and separates dense SHA-256 and lowercase
+hexadecimal fields in eligible blocks. Other blocks use ordinary mid methods.
+This opt-in format needs a decoder supporting versions 92 and 93.
+It cannot be combined with fast, max, adaptive predictors or lean contexts.
 .SH MEMORY AND MODEL OPTIONS
 .TP
 .BR \-0 " .. " \-11
@@ -210,7 +214,7 @@ Standard output and library callbacks can receive bytes before a final failure.
 Accept their output only on success. Checksums detect corruption; they do not
 authenticate or encrypt data. Resource caps are opt-in.
 .SH COMPATIBILITY
-Supported container versions: 19-54, 56-58, 61-72, 75-91.
+Supported container versions: 19-54, 56-58, 61-72, 75-93.
 Max-profile files written by this release carry versions 86-91; cadapt 0.12.0 cannot decode them.
 The CLI writes archive version 4 and reads archive versions 1-4.
 Containers from cadapt 0.11.0 (versions 13-15) require that release to decode;

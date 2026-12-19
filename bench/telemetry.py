@@ -386,7 +386,8 @@ KEYED_MAX_VERSIONS = frozenset(_span("ADAPT_MAX_KEYS_VERSION", "ADAPT_MAX_KEYS_B
 BINARY_KEYED_MAX_VERSIONS = frozenset({
     _C["ADAPT_MAX_KEYS_BINARY_VERSION"], _C["ADAPT_MAX_KEYS_BINARY_METADATA_VERSION"],
     _C["ADAPT_MAX_PRECISE_KEYS_BINARY_VERSION"], _C["ADAPT_MAX_PRECISE_KEYS_BINARY_METADATA_VERSION"]})
-MID_VERSIONS = frozenset(_span("ADAPT_MID_VERSION", "ADAPT_TEXT_MID_METADATA_VERSION"))
+SPLIT_VERSIONS = frozenset({_C["ADAPT_SPLIT_VERSION"], _C["ADAPT_SPLIT_METADATA_VERSION"]})
+MID_VERSIONS = frozenset(_span("ADAPT_MID_VERSION", "ADAPT_TEXT_MID_METADATA_VERSION")) | SPLIT_VERSIONS
 FAST_VERSIONS = frozenset({_C["ADAPT_FAST_VERSION"], _C["ADAPT_METADATA_FAST_VERSION"],
                            _C["ADAPT_TEXT_FAST_VERSION"], _C["ADAPT_TEXT_FAST_VERSION"] + _C["ADAPT_TEXT_METADATA_OFFSET"]})
 TEXT_VERSIONS = frozenset(_span("ADAPT_TEXT_VERSION", "ADAPT_TEXT_METADATA_LAST_VERSION"))
@@ -401,7 +402,7 @@ MAX_VERSIONS = frozenset({_C["ADAPT_MAX_VERSION"], _C["ADAPT_METADATA_MAX_VERSIO
 METADATA_VERSIONS = frozenset(_span("ADAPT_METADATA_VERSION", "ADAPT_METADATA_MAX_VERSION")) | frozenset({
     _C["ADAPT_MAX_COMPACT_METADATA_VERSION"], _C["ADAPT_MAX_LEAN_METADATA_VERSION"],
     _C["ADAPT_MAX_SIZED_METADATA_VERSION"], _C["ADAPT_MAX_PRESSURE_METADATA_VERSION"],
-    _C["ADAPT_MID_METADATA_VERSION"], _C["ADAPT_TEXT_MID_METADATA_VERSION"],
+    _C["ADAPT_MID_METADATA_VERSION"], _C["ADAPT_TEXT_MID_METADATA_VERSION"], _C["ADAPT_SPLIT_METADATA_VERSION"],
     _C["ADAPT_MAX_KEYS_METADATA_VERSION"], _C["ADAPT_MAX_KEYS_BINARY_METADATA_VERSION"],
     _C["ADAPT_NORMAL_KEYS_METADATA_VERSION"],
 }) | frozenset(_span("ADAPT_MAX_PRECISE_METADATA_VERSION", "ADAPT_MAX_PRECISE_KEYS_BINARY_METADATA_VERSION")) | \
@@ -558,6 +559,12 @@ def inspect_container(path: Path) -> dict[str, Any]:
             record_period_bytes=period,
             segments=1,
             modeled_blocks=0,
+            split_transform=version in SPLIT_VERSIONS,
+            split_blocks=0,
+            field_blocks=0,
+            record_blocks=0,
+            record_number_bytes=0,
+            split_binary_bytes=0,
             stored_observed_blocks=0,
             stored_skipped_blocks=0,
             payload_bytes=0,
@@ -580,16 +587,39 @@ def inspect_container(path: Path) -> dict[str, Any]:
                 if int.from_bytes(read(4), "little") != result["segments"]:
                     raise ValueError("inconsistent segment count")
                 table_seen = True
-            elif method in (0, 1, 2, 6) and not table_seen:
+            elif (method in (0, 1, 2, 6) or (method in (7, 8, 10) and version in SPLIT_VERSIONS)) and not table_seen:
                 block = read(8)
                 raw, payload = int.from_bytes(block[:4], "little"), int.from_bytes(block[4:], "little")
                 if not 0 < raw <= 262144 or not 0 < payload <= 262144 or source.tell() + payload > size:
                     raise ValueError("invalid block lengths")
-                # method 6 is a modeled block under the sixteen-bit coder (versions 86 to 91)
-                result[{0: "stored_observed_blocks", 1: "modeled_blocks", 2: "stored_skipped_blocks", 6: "modeled_blocks"}[method]] += 1
                 result["payload_bytes"] += payload
                 total += raw
-                source.seek(payload, 1)
+                if method in (7, 8, 10):
+                    header_size = 12 if method == 8 else 8
+                    if not header_size < payload < raw:
+                        raise ValueError("invalid split block length")
+                    side = int.from_bytes(read(4), "little")
+                    numbers = int.from_bytes(read(4), "little") if method == 8 else 0
+                    if method == 8 and (numbers < 4 or side % 32):
+                        raise ValueError("invalid record lane lengths")
+                    structure = int.from_bytes(read(4), "little")
+                    coded = payload - header_size - side - numbers
+                    if not ((side or method == 10) and side % 16 == 0 and 0 < coded <= structure < raw
+                            and (coded == structure or coded >= 4)):
+                        raise ValueError("invalid split lane lengths")
+                    result["split_blocks"] += 1
+                    if method == 10:
+                        result["field_blocks"] += 1
+                    result["split_binary_bytes"] += side
+                    if method == 8:
+                        result["record_blocks"] += 1
+                        result["record_number_bytes"] += numbers
+                    source.seek(payload - header_size, 1)
+                else:
+                    # Method 6 is a modeled block under the sixteen-bit coder.
+                    result[{0: "stored_observed_blocks", 1: "modeled_blocks",
+                            2: "stored_skipped_blocks", 6: "modeled_blocks"}[method]] += 1
+                    source.seek(payload, 1)
             else:
                 raise ValueError(f"unexpected block method {method}")
 
@@ -614,7 +644,9 @@ def run_one(
     if profile.endswith("-bmp"):
         command += ["--transform", "bmp"]
         profile = profile[:-4]
-    if profile in ("rates", "sparse", "retained", "auto"):
+    if profile == "split":
+        command += ["--transform", "split"]
+    elif profile in ("rates", "sparse", "retained", "auto"):
         command += ["--adaptive", profile]
     elif profile != "normal":
         command.append("--" + profile)
@@ -815,7 +847,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--corpus", type=Path, default=ROOT / "static/corpus/enwik8.zip")
     run.add_argument("--member", default="enwik8", help="member to read when the corpus is a ZIP")
     run.add_argument("--output", type=Path, required=True, help="external output parent for a new measurement")
-    run.add_argument("--profiles", nargs="+", choices=("normal", "fast", "max", "rates", "sparse", "retained", "auto", "normal-bmp", "rates-bmp", "sparse-bmp", "retained-bmp"), default=["normal", "fast", "max"])
+    run.add_argument("--profiles", nargs="+", choices=("normal", "fast", "mid", "split", "max", "rates", "sparse", "retained", "auto", "normal-bmp", "rates-bmp", "sparse-bmp", "retained-bmp"), default=["normal", "fast", "max"])
     run.add_argument("--repeats", type=positive_int, default=1)
     run.add_argument("--memory", nargs="+", type=byte_count, default=[674 * MIB], metavar="BYTES")
     run.add_argument("--threads", nargs="+", type=positive_int, default=[1])

@@ -49,6 +49,20 @@ static void *worker(void *context) {
 
 int main(void) {
     uint32_t expected;
+    {
+        model layout;
+        adapt_sizes s = small_sizes();
+        size_t normal = model_layout(&layout, NULL, s), mid, fast;
+        s.mid = 1;
+        mid = model_layout(&layout, NULL, s);
+        s.mid = 0;
+        s.fast = 1;
+        fast = model_layout(&layout, NULL, s);
+        if (mid + (8u << 20) > normal || fast + (8u << 20) > mid) {
+            fputs("unused mixer or calibration tables in the arena\n", stderr);
+            return 1;
+        }
+    }
 #if ADAPT_X86_V3 && !defined(_WIN32)
     model *first, *second;
     unsetenv("ADAPT_ISA");

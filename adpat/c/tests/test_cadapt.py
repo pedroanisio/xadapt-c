@@ -135,6 +135,151 @@ class CodecTest(unittest.TestCase):
             self.assertIn(fragment, run.stderr)
 
 
+class SplitTest(CodecTest):
+    def test_split_vectors_and_compatibility(self):
+        raw = (VECTORS / "split.bin").read_bytes()
+        packed = (VECTORS / "split.adpt").read_bytes()
+        self.assertEqual(packed[4], 92)
+        self.assertEqual(packed[8], 7)
+        self.assertEqual(self.run_codec("encode", "-", "-3", "--transform", "split", data=raw).stdout, packed)
+        self.assertEqual(self.run_codec("decode", "-", data=packed).stdout, raw)
+        self.source.write_bytes(raw)
+        named = self.root / "named.adpt"
+        result = self.run_codec("encode", self.source, "-o", named, "--verify", "-3", "--transform", "split")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(named.read_bytes()[4], 93)
+        self.assertIn(b"split transform", self.run_codec("info", named).stdout)
+        self.assertEqual(self.run_codec("decode", named, "-o", "-").stdout, raw)
+        for args in (("--max",), ("--fast",), ("--adaptive", "auto"), ("--contexts", "lean")):
+            self.assert_usage_error(self.run_codec("encode", "-", "--transform", "split", *args, data=raw))
+        for cap in ("--max-memory", "--max-output"):
+            self.assert_failure(self.run_codec("decode", "-", cap, "1", data=packed))
+
+    def test_split_cross_block_and_fallback(self):
+        field = (VECTORS / "split.bin").read_bytes()
+        # One split block with repeats, literal NULs, a noncanonical
+        # sextet and a long hex run, followed by an ordinary block.
+        mixed = field + b"sha256=" + b"B" * 43 + b"," + b"a" * 97
+        raw = (mixed * 120)[:262144] + b"ordinary data" * 80
+        for args in ((), ("--threads", "2", "--segment-bytes", "262144")):
+            result = self.run_codec("encode", "-", "--verify", "--transform", "split", *args, data=raw)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.run_codec("decode", "-", data=result.stdout).stdout, raw)
+        for data in (b"", b"0" * 4096, b"sha256=" + b"A" * 43, b"00000000000000000000000000000000," * 128):
+            encoded = self.run_codec("encode", "-", "--transform", "split", data=data)
+            self.assertEqual(encoded.returncode, 0, encoded.stderr)
+            self.assertNotEqual(encoded.stdout[8], 7)
+            self.assertEqual(self.run_codec("decode", "-", data=encoded.stdout).stdout, data)
+
+    def test_split_restarts_references_at_each_block(self):
+        # Repeating the entire block forces identical dictionary slots.
+        # A stale offset in the next block would reference unwritten bytes.
+        rng = random.Random(701)
+        rows = [rng.randbytes(32).hex().encode() + b"," for _ in range(4050)]
+        block = b"".join(rows)[:262144]
+        raw = block * 2 + b"ordinary data" * 80
+        packed = self.run_codec("encode", "-", "-3", "--transform", "split", data=raw)
+        self.assertEqual(packed.returncode, 0, packed.stderr)
+        pos = 8
+        for _ in range(2):
+            method, size, payload = struct.unpack_from("<BII", packed.stdout, pos)
+            self.assertEqual((method, size), (7, len(block)))
+            pos += 9 + payload
+        self.assertNotEqual(packed.stdout[pos], 7)
+        decoded = self.run_codec("decode", "-", data=packed.stdout)
+        self.assertEqual(decoded.returncode, 0, decoded.stderr)
+        self.assertEqual(decoded.stdout, raw)
+
+    def test_record_columns(self):
+        import base64
+        rng = random.Random(304)
+        values = [base64.urlsafe_b64encode(rng.randbytes(32))[:-1] for _ in range(300)]
+        sizes = [0, 1, 2, 255, 256, 65536, 4294967295]
+        raw = bytearray(b"partial,\r\n")
+        for i in range(400):
+            name = b"module_%d" % i
+            raw += b"pkg/cache/" + name + b".cpython-314.pyc,,\r\n"
+            raw += b"pkg/" + name + b".py,sha256=" + values[i % 300] + b",%d\r\n" % sizes[i % len(sizes)]
+        raw += b"partial"
+        encoded = self.run_codec("encode", "-", "--transform", "split", "-4", "--verify", data=raw)
+        self.assertEqual(encoded.returncode, 0, encoded.stderr)
+        packed = encoded.stdout
+        self.assertEqual(packed[8], 8)
+        self.assertEqual(struct.unpack_from("<I", packed, 17)[0], 300 * 32)
+        self.assertEqual(self.run_codec("decode", "-", data=packed).stdout, raw)
+        for offset in (17, 21, 25):
+            for value in (0, 1, 0xffffffff):
+                bad = bytearray(packed)
+                struct.pack_into("<I", bad, offset, value)
+                self.assert_failure(self.run_codec("decode", "-", data=bad))
+        for malformed in (b"00", b"4294967296", b"x"):
+            data = raw.replace(b",0\r\n", b"," + malformed + b"\r\n", 1)
+            other = self.run_codec("encode", "-", "-3", "--transform", "split", data=data)
+            self.assertNotEqual(other.stdout[8], 8)
+            self.assertEqual(self.run_codec("decode", "-", data=other.stdout).stdout, data)
+
+    def test_field_lanes(self):
+        import uuid
+        rng = random.Random(709)
+        ids = [str(uuid.UUID(int=rng.getrandbits(128), version=4)).encode() for _ in range(300)]
+        events = b"".join(b"%d,%08d,%s,ok\n" % (1800000000 + i, 800000 - i, v) for i, v in enumerate(ids))
+        counters = b"".join(b"%d\t%08d\trow-%d\n" % (1800000000 + i, 800000 - i, i) for i in range(256))
+        source = rng.randbytes(400)
+        repeats = b"".join(b"code-%d\n" % i + source for i in range(80))
+        for raw in (events, counters, repeats, events + b"\x00" + b"00000000-0000-0000-0000-00000000000g"):
+            encoded = self.run_codec("encode", "-", "--transform", "split", "-4", "--verify", data=raw)
+            self.assertEqual(encoded.returncode, 0, encoded.stderr)
+            self.assertEqual(encoded.stdout[8], 10)
+            result = self.run_codec("decode", "-", data=encoded.stdout)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, raw)
+        constant = b"1234567890,heartbeat\n" * 200
+        stored = self.run_codec("encode", "-", "--transform", "split", "-3", data=constant)
+        self.assertEqual(stored.returncode, 0, stored.stderr)
+        self.assertNotEqual(stored.stdout[8], 10)
+        # Segment boundaries reset both the digest and interval dictionaries.
+        raw = (events * 16)[:262144] + events
+        encoded = self.run_codec("encode", "-", "--transform", "split", "--threads", "2",
+                                 "--segment-bytes", "262144", data=raw)
+        self.assertEqual(encoded.returncode, 0, encoded.stderr)
+        self.assertEqual(self.run_codec("decode", "-", data=encoded.stdout).stdout, raw)
+
+    def test_bad_field_and_record_references(self):
+        header = (VECTORS / "split.adpt").read_bytes()[:8]
+        def check(method, body, size=512):
+            packed = header + struct.pack("<BII", method, size, len(body)) + body + struct.pack("<BQI", 3, size, 0)
+            self.assert_failure(self.run_codec("decode", "-", data=packed))
+        for body in (bytes(4), bytes(8), struct.pack("<II", 16, 1), struct.pack("<II", 0, 30) + b"x"):
+            check(10, body)
+        for lane in (b"\0", b"\0\x01", b"\0\x02\0\0\x40\0", b"\0\x02\0", b"\0\x06\x01\0\0",
+                     b"abcdef\0\x06\x06\0\x80", b"000000\0\x06\x06\0\x7f",
+                     b"999999\0\x06\x06\0\x81", b"\0\xff\0\0\0"):
+            check(10, struct.pack("<II", 0, len(lane)) + lane)
+        for lane in (b"\0", b"\0\0abc", b"\x01\0", b"\x02\xff\xff", b"\x15", b"\x1f",
+                     b"x\x05\0\0", b"x\x04\x04", b"\0\0dir/\0x\x03\x01\x02"):
+            check(8, struct.pack("<III", 32, 4, len(lane)) + bytes(36) + lane)
+
+    def test_split_malformed(self):
+        packed = (VECTORS / "split.adpt").read_bytes()
+        for offset, change in ((4, 92 ^ 76), (17, 1), (20, 128), (24, 128), (25, 1), (-1, 1)):
+            bad = bytearray(packed)
+            bad[offset] ^= change
+            self.assert_failure(self.run_codec("decode", "-", data=bad))
+        for end in (17, 25, len(packed) - 14):
+            self.assert_failure(self.run_codec("decode", "-", data=packed[:end]))
+        # Literal structure, one hex digest and a backward reference.
+        side = bytes(range(16))
+        raw = side.hex().encode() * 2
+        def block(lane):
+            body = struct.pack("<II", len(side), len(lane)) + side + lane
+            return (packed[:8] + struct.pack("<BII", 7, len(raw), len(body)) + body
+                    + struct.pack("<BQI", 3, len(raw), zlib.crc32(raw)))
+        good = b"\0\x02\0\x06\0\0"
+        self.assertEqual(self.run_codec("decode", "-", data=block(good)).stdout, raw)
+        for lane in (good[:-1], good[:-1] + b"\x01", good + b"!", b"\0\x06\0\0", b"\0\xff", b"\0\x03"):
+            self.assert_failure(self.run_codec("decode", "-", data=block(lane)))
+
+
 class AllocationTest(CodecTest):
     def test_explicit_text_composes_with_fractional_context_allocation(self):
         # A pipe at this tier gets a fractional table (the tier follows the

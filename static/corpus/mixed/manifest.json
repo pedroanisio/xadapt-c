@@ -89,6 +89,12 @@
       "name": "canterbury",
       "url": "https://corpus.canterbury.ac.nz/resources/cantrbry.tar.gz",
       "home": "https://corpus.canterbury.ac.nz/descriptions/",
+      "mirror": {
+        "url": "https://codeload.github.com/pfalcon/canterbury-corpus/zip/c380ef9dc1dc62691757fdfeebdc2f85710e1e46",
+        "archive_bytes": 5618009,
+        "archive_sha256": "5f945ffcb66a8add40c853e492d9884966b138bf66fa7a12d01f9b698cdc8004",
+        "member_prefix": "canterbury-corpus-c380ef9dc1dc62691757fdfeebdc2f85710e1e46/canterbury/"
+      },
       "licence": "The Canterbury Corpus (University of Canterbury, 1997), published for compression research; the files keep their own terms; not redistributed by this project.",
       "archive_bytes": 739071,
       "archive_sha256": "f140e8a5b73d3f53198555a63bfb827889394a42f20825df33c810c3d5e3f8fb",

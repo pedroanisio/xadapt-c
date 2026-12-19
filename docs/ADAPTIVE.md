@@ -124,3 +124,123 @@ adpat/c/build/cadapt encode image.bmp --transform bmp --adaptive retained -o ima
 ```
 
 Encoder memory is selected with a tier. `--max-memory` is a decoder limit.
+
+## Split blocks
+
+Use `cadapt encode RECORD --transform split -3` for files with dense
+digests. This opt-in mode selects mid with class history and period off,
+set zero, and no automatic text or x86 transform. It skips the first-block
+trials because the raw digest characters would bias the selection.
+The budget is still caller-selected. It does not change normal, fast or max.
+Older decoders reject both new versions, even if all blocks fall back.
+
+Versions 92 and 93 use the mid header without and with metadata, respectively.
+Methods 0, 1 and 2 retain their previous meanings. Methods 7, 8 and 10 are legal only
+in these versions. For method 7, the ordinary block header gives original and payload
+lengths. Inside the payload are two little-endian uint32 lengths (binary
+bytes, uncompressed structure bytes), then the binary bytes, then the
+structure. A structure that fills its declared length is literal and
+observed. A shorter structure uses the ordinary 12-bit arithmetic coder
+with exact consumption. Only the structure updates the predictor. The
+trailer length and CRC32 always describe the original bytes.
+
+Nonzero structure bytes are literals. A zero introduces a tag.
+
+| Tag | Output |
+| --- | --- |
+| 0 | Literal zero |
+| 1 | `sha256=` and 43 unpadded canonical Base64URL characters from 32 bytes |
+| 2, 3 | Lowercase hexadecimal from 16 or 32 bytes respectively |
+| 5, 6, 7 | As for 1, 2, 3, using a little-endian uint16 index in the structure instead of consuming binary bytes |
+
+An index identifies a 16-byte unit from the start of this block's binary
+lane. Its entire value must already have been consumed. Other tags,
+incomplete markers, overruns, unused binary bytes and inconsistent lengths
+are invalid. The encoder checks equality before making a reference.
+
+For method 7 on a block of up to 256 KiB the encoder reuses the 256 KiB repeat
+scan as a 4096-entry index and a 240 KiB structure buffer. Binary bytes
+go directly into the framed output. The decoder expands into the existing
+output block. No new block buffers are needed. The encoder declines blocks
+under 512 bytes, sparse matches (under eight fields or fewer than one
+twelfth of the block in distinct stored binary bytes), lanes under 256 bytes
+or below seven bits of byte entropy, and layouts that fail to fit or save
+space before arithmetic coding. A block declined by all three methods uses ordinary mid block
+selection. Splitting beats raw storage on accepted blocks, but can lose to
+a model that predicts the digest strings. Treat it as an explicit choice
+for this data class, not a guarantee of smaller output.
+
+### Path records and structured text
+
+The encoder tries method 8, then 7, then 10, then the regular mid block
+methods. Only versions 92 and 93 permit the three specialized methods.
+They are opt-in and experimental. New readers retain support for method 7
+and for streams from earlier releases. Builds from before the addition of
+methods 8 and 10 cannot read blocks using those methods.
+
+Each candidate reuses the repeat scan, checks its layout before training
+and must beat raw storage including its internal header. A rejected candidate
+leaves the predictor unchanged. Only the tokens train the mid predictor.
+A token payload equal to the declared token length is literal and observed.
+A shorter payload is arithmetic-coded and must consume its input exactly.
+The container
+trailer checks the original bytes. References always stay inside the block.
+
+#### Method 8
+
+The accepted text consists of CRLF rows with a path followed by either
+two commas or a comma, a canonical SHA-256 field, a comma and a canonical
+unsigned decimal size of at most 32 bits. A block boundary can cut a row.
+The block must contain at least 512 bytes of separate digests covering at
+least a sixteenth of the input, with at least seven bits of byte entropy.
+A path row longer than 1024 bytes or an unrecognized interior row declines
+this method.
+
+Three little-endian uint32 lengths describe the raw digest bytes,
+coded file sizes and uncompressed path tokens, respectively. The payload
+holds those sections in that order. Each new digest consumes 32 bytes.
+Duplicate digests reference a previously consumed index. Each digest row,
+including a reference, carries its own size. Its bit length (0 through 32)
+uses six bits, most significant bit first, in a binary tree starting at 1.
+The probability of one in units of 1/4096
+is `1 + floor(4094 * (ones + 1) / (zeros + ones + 2))` using counts at
+that node before observing the bit. Counts start at zero for each block.
+The remaining bits after the implicit leading one use probability 1/2.
+
+The path tokens use these byte values.
+
+| Token | Operation |
+| --- | --- |
+| 0 | Reuse the next byte's count of previous directory bytes, then read literal directory bytes through a zero delimiter. Otherwise retain the previous directory. |
+| 1 | At the start of a basename, copy the stem of an earlier row with empty fields. The next byte is the backward index, zero for the most recent. A stem ends before the first dot and is at most 255 bytes. |
+| 2 | At the start of a row, copy a nonempty fragment with a little-endian uint16 byte length. |
+| 3 through 23 | Finish a row. Subtract 3 and divide by 3. The quotient selects a suffix and the remainder selects empty fields (0), new digest (1), or a little-endian uint16 digest index (2). |
+| 32 through 255 | Literal name bytes. |
+
+Suffixes in order are the empty string, `.py`, `.pyi`, `.h`, `.hpp`,
+`.pyc` and the previous empty-field row's nonempty extension starting
+at its first dot. The last suffix is only valid on an empty-field row.
+Directory, stem and digest histories start empty. Method 8 uses 32 KiB
+of the scan for the index and 32 KiB for the number stream. The remaining
+192 KiB hold tokens.
+
+#### Method 10
+
+The header and lane lengths follow method 7. The binary section may be
+empty. Nonzero bytes are literals and a zero introduces one of these tags.
+
+| Tag | Operation |
+| --- | --- |
+| 0 | Emit a literal zero. |
+| 1 | Render 16 binary bytes as a lowercase UUID with 8-4-4-4-12 hexadecimal digits. |
+| 2 | Copy a previous non-overlapping run of at least 64 bytes. Distance and length are little-endian uint16 values. |
+| 6 through 18 | Read a little-endian uint16 backward distance and one byte biased by 128. Add that signed delta to the referenced decimal field of the tag's width, preserving leading zeros and checking the result fits. |
+
+The encoder tracks numeric fields at the start of the first 32 comma- or
+tab-separated columns. This includes integer Unix timestamps and counters.
+It checks long matches byte for byte and declines exact short periods.
+At least one fifth of the block must be covered by the binary lane and
+the input bytes represented by copies and deltas. A nonempty binary lane
+must contain at least 256 bytes and reach seven bits of byte entropy.
+Telemetry reports record blocks, file-size stream bytes and field blocks
+in addition to total split blocks and binary bytes.

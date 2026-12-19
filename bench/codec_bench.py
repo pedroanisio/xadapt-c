@@ -95,6 +95,7 @@ def CODECS(kanzi_binary: Path | None = None) -> list[dict]:
     rows = [
         cadapt("cadapt-fast", "--fast"),
         cadapt("cadapt-mid", "--mid"),
+        cadapt("cadapt-split-3", "--transform", "split", "-3"),
         cadapt("cadapt-default"),
         cadapt("cadapt-max-lean", "--max", "--allocation", "context", "--contexts", "lean"),
         cadapt("cadapt-max-lean-t4", "--max", "--allocation", "context", "--contexts", "lean", threads=4),

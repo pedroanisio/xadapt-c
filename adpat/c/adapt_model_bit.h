@@ -314,16 +314,18 @@ static inline ADAPT_ALWAYS_INLINE void update_impl(model *m, uint32_t bit, const
          * stage's 17 MiB, so a set or row is rarely still in cache. */
         size_t c0n = (m->c0 << 1) | bit;
         size_t wbytes = m2 ? sizeof(int16_t) : sizeof(int32_t);
-        const char *w3 = m2 ? (const char *)(m->w16_3 + (m->wset3 - (m->c0 & 255) + c0n) * ARBITER_STRIDE(0, max))
+        const char *w3 = m->mid ? NULL : m2 ? (const char *)(m->w16_3 + (m->wset3 - (m->c0 & 255) + c0n) * ARBITER_STRIDE(0, max))
                             : (const char *)(m->weights3 + (m->wset3 - (m->c0 & 255) + c0n) * ARBITER_STRIDE(0, max));
-        const char *w4 = m2 ? (const char *)(m->w16_4 + (m->wset4_row + c0n) * ARBITER_STRIDE(0, max))
+        const char *w4 = m->mid ? NULL : m2 ? (const char *)(m->w16_4 + (m->wset4_row + c0n) * ARBITER_STRIDE(0, max))
                             : (const char *)(m->weights4 + (m->wset4_row + c0n) * ARBITER_STRIDE(0, max));
         const char *w1 = m2 ? (const char *)(m->w16 + (m->wset - (m->c0 & 255) + c0n) * ARBITER_STRIDE(fast, max))
                             : (const char *)(m->weights + (m->wset - (m->c0 & 255) + c0n) * ARBITER_STRIDE(fast, max));
         size_t k;
         for (k = 0; k < (size_t)ARBITER_STRIDE(0, max) * wbytes; k += 64) {
-            ADAPT_PREFETCH(w3 + k);
-            ADAPT_PREFETCH(w4 + k);
+            if (!m->mid) {
+                ADAPT_PREFETCH(w3 + k);
+                ADAPT_PREFETCH(w4 + k);
+            }
             ADAPT_PREFETCH(w1 + k);
         }
         ADAPT_PREFETCH(m->apm[(((size_t)(m->c8 & 0xFF) << 8) | c0n) & (APM_CONTEXTS - 1)]);

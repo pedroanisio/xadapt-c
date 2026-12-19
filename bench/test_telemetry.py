@@ -359,6 +359,46 @@ class TelemetryTest(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("no run.json records", error.getvalue())
 
+    def test_split_framing_and_binary_lane(self) -> None:
+        vectors = CADAPT.parent.parent / "tests" / "vectors"
+        named = self.root / "split.adpt"
+        subprocess.run([str(CADAPT), "encode", str(vectors / "split.bin"), "--transform", "split",
+                        "-o", str(named)], check=True, capture_output=True)
+        for path, version in ((vectors / "split.adpt", 92), (named, 93)):
+            row = telemetry.inspect_container(path)
+            self.assertEqual(row["format_version"], version)
+            self.assertEqual(row["base_profile"], "mid")
+            self.assertTrue(row["split_transform"])
+            self.assertEqual(row["split_blocks"], 1)
+            self.assertEqual(row["split_binary_bytes"], 768)
+            self.assertEqual(row["metadata_bytes"], 32 if version == 93 else 0)
+        damaged = bytearray((vectors / "split.adpt").read_bytes())
+        damaged[17] |= 1
+        named.write_bytes(damaged)
+        with self.assertRaisesRegex(ValueError, "split lane"):
+            telemetry.inspect_container(named)
+        damaged[4] = 76
+        named.write_bytes(damaged)
+        with self.assertRaisesRegex(ValueError, "unexpected block method"):
+            telemetry.inspect_container(named)
+
+    def test_record_lanes(self) -> None:
+        import base64
+        import hashlib
+        raw = b"".join(b"same/name.py,sha256=" + base64.urlsafe_b64encode(hashlib.sha256(str(i).encode()).digest())[:-1]
+                       + b",100\r\n" for i in range(96))
+        named = self.root / "record.adpt"
+        subprocess.run([str(CADAPT), "encode", "-", "-3", "--transform", "split",
+                        "-o", str(named)], check=True, capture_output=True, input=raw)
+        row = telemetry.inspect_container(named)
+        self.assertEqual((row["record_blocks"], row["split_binary_bytes"]), (1, 96 * 32))
+        self.assertGreaterEqual(row["record_number_bytes"], 4)
+        damaged = bytearray(named.read_bytes())
+        damaged[21:25] = bytes(4)
+        named.write_bytes(damaged)
+        with self.assertRaisesRegex(ValueError, "record lane"):
+            telemetry.inspect_container(named)
+
     def test_profiles_and_segment_framing(self) -> None:
         """Every profile the CLI writes is read back by profile, not by a
         version number: a container written to a file carries metadata, so its

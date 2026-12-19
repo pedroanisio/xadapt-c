@@ -58,7 +58,7 @@ $(BUILD):
 
 # The model header and the sections it includes, in order: a change to any
 # of them rebuilds every unit that compiles the model.
-MODEL_H = adapt_model.h adapt_constants.h adapt_states.h adapt_coder.h adapt_tables.h adapt_model_state.h adapt_model_byte.h adapt_model_bit.h adapt_model_new.h adapt_blocks.h adapt_crc32.h
+MODEL_H = adapt_model.h adapt_constants.h adapt_states.h adapt_coder.h adapt_tables.h adapt_model_state.h adapt_model_byte.h adapt_model_bit.h adapt_model_new.h adapt_blocks.h adapt_crc32.h adapt_split.h
 
 $(BUILD)/adapt_decode.o: adapt_decode.c adapt.h $(MODEL_H) adapt_adaptive.h adapt_bmp.h adapt_text.h | $(BUILD)
 	$(CC) $(CFLAGS) -c -o $@ adapt_decode.c
@@ -192,6 +192,9 @@ check-long: check
 # the per-bit path (ADAPT_NO_MULTIVERSION): the instruction-set clones the
 # machine does not run would count as branches never taken.
 COV = $(BUILD)-cov
+# Instrumented CLI processes have individual wall-clock timeouts. Bound
+# concurrency on shared runners while the regular suites run alongside.
+COV_JOBS ?= 4
 # -O1: the instrumented per-bit path runs 1.6 times faster than at -O0 and
 # writes the same bytes; the branches gcov counts are the source's either way.
 COVFLAGS = -std=c99 -O1 --coverage -DADAPT_NO_MULTIVERSION -Wall -Wextra -Wpedantic -Werror $(THREADS)
@@ -217,7 +220,7 @@ coverage:
 	rm -rf $(COV)
 	$(MAKE) BUILD=$(COV) CFLAGS="$(COVFLAGS)" LDFLAGS="--coverage" all $(addprefix $(COV)/,$(SUITES))
 	mkdir -p $(COV)/gcda
-	$(MAKE) -j $(COV)/gcda/done
+	$(MAKE) -j$(COV_JOBS) $(COV)/gcda/done
 	cd $(COV) && for u in $(COVUNITS); do gcov -b -c --json-format -o . $$u.o > /dev/null && gunzip -f $$u.gcov.json.gz; done
 	$(PYTHON) -B check-gcov.py $(foreach u,$(COVUNITS),$(COV)/$(u).gcov.json)
 

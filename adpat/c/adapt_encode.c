@@ -97,6 +97,7 @@ adapt_sizes adapt_sizes_max(adapt_sizes sizes) {
     sizes.max = 1;
     sizes.fast = 0;
     sizes.mid = 0;
+    sizes.split = 0;
     sizes.keys = ADAPT_KEYS_CLASSIC;
     sizes.adaptive = 0;
     sizes.bmp = 0;
@@ -106,6 +107,7 @@ adapt_sizes adapt_sizes_max(adapt_sizes sizes) {
 
 adapt_sizes adapt_sizes_mid(adapt_sizes sizes) {
     sizes.mid = 1;
+    sizes.split = 0;
     sizes.fast = 0;
     sizes.max = 0;
     sizes.keys = ADAPT_KEYS_CLASSIC;
@@ -126,6 +128,7 @@ adapt_sizes adapt_sizes_mid(adapt_sizes sizes) {
 adapt_sizes adapt_sizes_fast(adapt_sizes sizes) {
     sizes.fast = 1;
     sizes.mid = 0;
+    sizes.split = 0;
     sizes.keys = ADAPT_KEYS_CLASSIC;
     sizes.max = 0;
     sizes.compact = 0;
@@ -381,11 +384,16 @@ uint64_t adapt_threads_encode_memory_bound(adapt_sizes sizes, uint64_t threads, 
  * the ordinary header (FMT-2/FMT-6). Bounds include every live worker. */
 static uint64_t context_allocation_bound(adapt_sizes s, uint64_t workers,
                                           uint64_t segment_bytes, int verified) {
+    /* Keep 0.13's table/window/recall choices. Reinvesting the savings
+     * changes encoded bytes at tier boundaries. This is a sizing policy
+     * only: actual allocations and public runtime bounds stay compact. */
+    uint64_t reserve = (s.mid || s.fast ? extra_arbiter_bytes(0, 0, 0) : 0) +
+                       (s.fast ? calibration_bytes(0, 0) : 0);
     if (workers >= 2) {
-        uint64_t per_worker = adapt_model_bytes(s) + block_workspace() + adapt_segment_out_bound(segment_bytes);
+        uint64_t per_worker = adapt_model_bytes(s) + reserve + block_workspace() + adapt_segment_out_bound(segment_bytes);
         return saturating_add(saturating_mul(per_worker, workers), HEADROOM);
     }
-    return verified ? adapt_verified_memory_bound(s) : adapt_encode_memory_bound(s);
+    return verified ? adapt_verified_memory_bound(s) + 2 * reserve : adapt_encode_memory_bound(s) + reserve;
 }
 
 adapt_status adapt_sizes_prioritize_context(int length_known, uint64_t length, uint64_t max_memory,
@@ -403,7 +411,7 @@ adapt_status adapt_sizes_prioritize_context(int length_known, uint64_t length, u
     floor.table_log = TABLE_LOG_MIN;
     floor.match_log = MATCH_LOG_MIN;
     floor.window_log = WINDOW_LOG_MIN;
-    if (!length_known && adapt_verified_memory_bound(floor) <= max_memory) verified = 1;
+    if (!length_known && context_allocation_bound(floor, 1, segment_bytes, 1) <= max_memory) verified = 1;
     /* The supplied sizes must already fit: this policy never silently shrinks
      * a caller's table or recall index to repair an invalid budget. */
     if (check_memory(context_allocation_bound(s, workers, segment_bytes, verified), max_memory, error) != ADAPT_OK)
@@ -762,6 +770,303 @@ static size_t code_block(model *m, const uint8_t *block, size_t n, uint8_t *code
     return ok ? payload : 0;
 }
 
+/* Fixed-width counters and Unix timestamps in the same CSV/TSV column,
+ * canonical UUIDs and long exact matches. A hit is checked byte for byte
+ * and never overlaps the destination. */
+static size_t fields_encode(model *m, const uint8_t *block, size_t n, uint32_t *scan, uint8_t *payload) {
+    enum { FIELD_SLOTS = 4096 };
+    uint8_t *tokens = (uint8_t *)(scan + FIELD_SLOTS), *side = payload + SPLIT_HEADER;
+    const size_t cap = (SCAN_SLOTS - FIELD_SLOTS) * sizeof(*scan);
+    size_t i = 0, len = 0, used = 0, column = 0, last[32] = {0}, covered = 0, coded;
+    int precise;
+    if (n < 1024) return 0;
+    /* A short exact period already costs the predictor very little.
+     * Avoid spending tags on constant timestamps and repeated lines. */
+    for (size_t d = 1; d <= 64; d++)
+        if (block[0] == block[d] && !memcmp(block, block + d, n - d)) return 0;
+    memset(scan, 0, FIELD_SLOTS * sizeof(*scan));
+    while (i < n) {
+        size_t width = 0;
+        if (len + 6 > cap) return 0;
+        if (n - i >= 36 && block[i + 8] == '-' && block[i + 13] == '-' &&
+            (!i || split_hex(block[i - 1]) < 0) && (n - i == 36 || split_hex(block[i + 36]) < 0)) {
+            uint8_t value[16];
+            size_t j = 0, at = 0;
+            while (j < 36) {
+                if (field_dash(j)) {
+                    if (block[i + j++] != '-') break;
+                } else {
+                    int a = split_hex(block[i + j]), b = split_hex(block[i + j + 1]);
+                    if (a < 0 || b < 0) break;
+                    value[at++] = (uint8_t)(a * 16 + b);
+                    j += 2;
+                }
+            }
+            if (at == 16) {
+                tokens[len++] = 0;
+                tokens[len++] = FIELD_UUID;
+                memcpy(side + used, value, 16);
+                used += 16;
+                i += 36;
+                continue;
+            }
+        }
+        if (column < 32 && (!i || block[i - 1] == ',' || block[i - 1] == '\t' || block[i - 1] == '\n')) {
+            size_t prev = last[column];
+            while (width < 19 && width < n - i && block[i + width] >= '0' && block[i + width] <= '9') width++;
+            if (width >= 6 && width <= 18) {
+                last[column] = i + 1;
+                if (prev && i - (prev - 1) <= 65535 && i - (prev - 1) >= width) {
+                    size_t d = i - (prev - 1);
+                    uint64_t a, b;
+                    if (field_number(block + i - d, width, &a) && field_number(block + i, width, &b) &&
+                        a <= b + 128 && b < a + 128) {
+                        tokens[len++] = 0;
+                        tokens[len++] = (uint8_t)width;
+                        tokens[len++] = (uint8_t)d;
+                        tokens[len++] = (uint8_t)(d >> 8);
+                        tokens[len++] = (uint8_t)(b + 128 - a);
+                        i += width;
+                        covered += width;
+                        continue;
+                    }
+                }
+            }
+        }
+        if (n - i >= 64) {
+            size_t slot = (size_t)(mix64(le64(block + i)) >> 52);
+            size_t prev = scan[slot];
+            scan[slot] = (uint32_t)i + 1;
+            if (prev && i - (prev - 1) >= 64 && i - (prev - 1) <= 65535 &&
+                !memcmp(block + i, block + prev - 1, 64)) {
+                size_t d = i - (prev - 1);
+                width = 64;
+                while (width < d && width < n - i && block[i + width] == block[i - d + width]) width++;
+                tokens[len++] = 0;
+                tokens[len++] = FIELD_COPY;
+                tokens[len++] = (uint8_t)d;
+                tokens[len++] = (uint8_t)(d >> 8);
+                tokens[len++] = (uint8_t)width;
+                tokens[len++] = (uint8_t)(width >> 8);
+                for (size_t k = 0; k < width; k++) {
+                    if (block[i + k] == '\n') column = 0;
+                    else if (block[i + k] == ',' || block[i + k] == '\t') column++;
+                }
+                i += width;
+                covered += width;
+                continue;
+            }
+        }
+        if (block[i] == '\n') column = 0;
+        else if (block[i] == ',' || block[i] == '\t') column++;
+        if (!block[i]) tokens[len++] = 0;
+        tokens[len++] = block[i++];
+    }
+    if (used + covered < n / 5 || SPLIT_HEADER + len + used >= n ||
+        (used && (used < 256 || entropy_256(side, used) < 7 * 256))) return 0;
+    bmp_store32(payload, (uint32_t)used);
+    bmp_store32(payload + 4, (uint32_t)len);
+    coded = code_block(m, tokens, len, side + used, len, NULL, 0, &precise);
+    if (!coded) {
+        memcpy(side + used, tokens, len);
+        coded = len;
+    }
+    return SPLIT_HEADER + used + coded;
+}
+
+/* Sorted path,sha256=...,size records. Reuse scan for the digest index,
+ * number stream and path tokens. Declining a block never trains the model. */
+static size_t record_encode(model *m, const uint8_t *block, size_t n, uint32_t *scan, uint8_t *payload) {
+    enum { RECORD_SLOTS = 8192, NUMBER_BYTES = 32768 };
+    record_tree tree = {{0}};
+    arith_enc nums;
+    uint8_t *numbers = (uint8_t *)(scan + RECORD_SLOTS), *tokens = numbers + NUMBER_BYTES;
+    const size_t cap = (SCAN_SLOTS - RECORD_SLOTS) * sizeof(*scan) - NUMBER_BYTES;
+    uint8_t *side = payload + RECORD_HEADER;
+    uint32_t starts[256];
+    uint8_t lengths[256];
+    size_t i = 0, used = 0, len = 0, prefix = 0, dir = 0, names = 0, sizes, coded;
+    size_t extension = 0, extlen = 0;
+    int precise;
+    if (n < 4096 || !memchr(block, '\n', 1024)) return 0;
+    memset(scan, 0, RECORD_SLOTS * sizeof(*scan));
+    arith_enc_init(&nums, numbers, NUMBER_BYTES);
+    while (i < n) {
+        const uint8_t *nl = memchr(block + i, '\n', n - i);
+        size_t end = nl ? (size_t)(nl - block) + 1 : n;
+        size_t start = i, comma = i, stop, stem, width, ref = 0;
+        unsigned type = 0, suffix = 0;
+        if (end - i > 1024 || len + (end - i) + 6 > cap) return 0;
+        while (comma < end && block[comma] >= 32 && block[comma] != ',') {
+            if (block[comma] == '/') start = comma + 1;
+            comma++;
+        }
+        if (comma == start || end - comma < 4 || block[comma] != ',' ||
+            block[end - 2] != '\r' || block[end - 1] != '\n') goto fragment;
+        if (end - comma != 4 || block[comma + 1] != ',') {
+            uint8_t value[32];
+            unsigned kind;
+            uint32_t size = 0;
+            size_t slot;
+            if (end - comma < 55 || block[comma + 51] != ',' ||
+                split_field(block + comma + 1, 50, value, &kind) != 50 ||
+                (block[comma + 52] == '0' && end - comma > 55)) goto fragment;
+            for (size_t j = comma + 52; j < end - 2; j++) {
+                unsigned d = (unsigned)block[j] - '0';
+                if (d > 9 || size > (UINT32_MAX - d) / 10) goto fragment;
+                size = size * 10 + d;
+            }
+            record_number(&tree, &nums, size);
+            slot = (le32(value) * 2654435761u) >> 19;
+            for (unsigned j = 0; j < 8 && scan[slot]; j++) {
+                ref = scan[slot] - 1;
+                if (!memcmp(side + ref, value, 32)) {
+                    type = 2;
+                    break;
+                }
+                slot = (slot + 1) % RECORD_SLOTS;
+            }
+            if (!type) {
+                if (RECORD_HEADER + used + 32 >= n) return 0;
+                scan[slot] = (uint32_t)used + 1;
+                memcpy(side + used, value, 32);
+                used += 32;
+                type = 1;
+            }
+        }
+        if (start - i != prefix || memcmp(block + i, block + dir, prefix)) {
+            size_t shared = 0;
+            while (shared < prefix && shared < start - i && shared < 255 &&
+                   block[dir + shared] == block[i + shared]) shared++;
+            prefix = start - i;
+            dir = i;
+            tokens[len++] = RECORD_DIR;
+            tokens[len++] = (uint8_t)shared;
+            memcpy(tokens + len, block + dir + shared, prefix - shared);
+            len += prefix - shared;
+            tokens[len++] = RECORD_DIR;
+        }
+        for (stem = start; stem < comma && block[stem] != '.'; stem++) {}
+        width = stem - start;
+        stop = comma;
+        for (unsigned j = 1; j < RECORD_SUFFIXES - 1; j++) {
+            size_t k = strlen(record_suffix[j]);
+            if (comma - start >= k && !memcmp(block + comma - k, record_suffix[j], k)) {
+                suffix = j;
+                stop -= k;
+                break;
+            }
+        }
+        if (!type) {
+            if (extlen && comma - stem == extlen && !memcmp(block + stem, block + extension, extlen)) {
+                suffix = RECORD_SUFFIXES - 1;
+                stop = stem;
+            }
+            extension = stem;
+            extlen = comma - stem;
+            starts[names & 255] = (uint32_t)start;
+            lengths[names++ & 255] = width > 255 ? 0 : (uint8_t)width;
+        } else if (width >= 3 && width <= 255) {
+            for (unsigned back = 0; back < 256 && back < names; back++) {
+                size_t slot = (names - back - 1) & 255;
+                if (lengths[slot] == width && !memcmp(block + starts[slot], block + start, width)) {
+                    tokens[len++] = RECORD_ALIAS;
+                    tokens[len++] = (uint8_t)back;
+                    start = stem;
+                    break;
+                }
+            }
+        }
+        memcpy(tokens + len, block + start, stop - start);
+        len += stop - start;
+        tokens[len++] = (uint8_t)(RECORD_END + 3 * suffix + type);
+        if (type == 2) {
+            tokens[len++] = (uint8_t)(ref / 32);
+            tokens[len++] = (uint8_t)(ref / 8192);
+        }
+        i = end;
+        continue;
+fragment:
+        /* A fixed block boundary can bisect the first and last row. */
+        if (i && end != n) return 0;
+        tokens[len++] = RECORD_FRAGMENT;
+        tokens[len++] = (uint8_t)(end - i);
+        tokens[len++] = (uint8_t)((end - i) >> 8);
+        memcpy(tokens + len, block + i, end - i);
+        len += end - i;
+        i = end;
+    }
+    sizes = arith_enc_finish(&nums);
+    if (nums.overflow || used < 512 || used < n / 16 || RECORD_HEADER + used + sizes + len >= n ||
+        entropy_256(side, used) < 7 * 256) return 0;
+    bmp_store32(payload, (uint32_t)used);
+    bmp_store32(payload + 4, (uint32_t)sizes);
+    bmp_store32(payload + 8, (uint32_t)len);
+    memcpy(side + used, numbers, sizes);
+    coded = code_block(m, tokens, len, side + used + sizes, len, NULL, 0, &precise);
+    if (!coded) {
+        memcpy(side + used + sizes, tokens, len);
+        coded = len;
+    }
+    return RECORD_HEADER + used + sizes + coded;
+}
+
+/* Reuse the repeat scan for the structure and a direct-mapped dictionary.
+ * A collision can cost a reference, never change the reconstructed bytes.
+ * No model update until the layout fits inside the original block. */
+static size_t split_encode(model *m, const uint8_t *block, size_t n, uint32_t *scan, uint8_t *payload) {
+    enum { SPLIT_SLOTS = 4096 };
+    uint8_t *structure = (uint8_t *)(scan + SPLIT_SLOTS), *side = payload + SPLIT_HEADER;
+    const size_t cap = (SCAN_SLOTS - SPLIT_SLOTS) * sizeof(*scan);
+    size_t i = 0, len = 0, used = 0, fields = 0, coded;
+    int precise;
+    if (n < 512) return 0;
+    memset(scan, 0, SPLIT_SLOTS * sizeof(*scan));
+    while (i < n) {
+        uint8_t value[32];
+        unsigned kind = 0;
+        size_t width = 0;
+        if (len + 4 > cap) return 0;
+        if (block[i] == 's' || (split_hex(block[i]) >= 0 && (!i || split_hex(block[i - 1]) < 0)))
+            width = split_field(block + i, n - i, value, &kind);
+        if (!width) {
+            if (!block[i]) structure[len++] = 0;
+            structure[len++] = block[i++];
+        } else {
+            size_t bytes = kind == SPLIT_HEX16 ? 16 : 32;
+            unsigned slot = (le32(value) * 2654435761u) >> 20;
+            size_t prev = scan[slot];
+            structure[len++] = 0;
+            if (prev && prev - 1 <= used && bytes <= used - (prev - 1) && !memcmp(side + prev - 1, value, bytes)) {
+                unsigned index = (unsigned)(prev - 1) / 16;
+                structure[len++] = (uint8_t)(kind | SPLIT_REF);
+                structure[len++] = (uint8_t)index;
+                structure[len++] = (uint8_t)(index >> 8);
+            } else {
+                if (SPLIT_HEADER + used + bytes >= n) return 0;
+                scan[slot] = (uint32_t)used + 1;
+                structure[len++] = (uint8_t)kind;
+                memcpy(side + used, value, bytes);
+                used += bytes;
+            }
+            fields++;
+            i += width;
+        }
+    }
+    /* Reject sparse fields and predictable identifiers. Require the
+     * literal layout to beat raw before training, even if coding loses. */
+    if (fields < 8 || used < n / 12 || used < 256 || SPLIT_HEADER + used + len >= n ||
+        entropy_256(side, used) < 7 * 256) return 0;
+    bmp_store32(payload, (uint32_t)used);
+    bmp_store32(payload + 4, (uint32_t)len);
+    coded = code_block(m, structure, len, side + used, len, NULL, 0, &precise);
+    if (!coded) {
+        memcpy(side + used, structure, len);
+        coded = len;
+    }
+    return SPLIT_HEADER + used + coded;
+}
+
 /* Code one block of `n` bytes that begins `position` bytes into the
  * input, under m, into `framed`: the transform the file has, in place;
  * then stored and skipped when the block is incompressible and repeats
@@ -777,7 +1082,13 @@ static size_t frame_block(model *m, adapt_sizes sizes, uint8_t *block, size_t n,
     } else if (sizes.x86) {
         x86_forward(block, n);
     }
-    if (entropy_256(block, n) >= SKIP_ENTROPY_256 && !model_has_repeat(m, block, n, scan)) {
+    if (sizes.split && (payload_len = record_encode(m, block, n, scan, framed + ADAPT_BLOCK_HEADER_BYTES)) != 0) {
+        method = METHOD_RECORD;
+    } else if (sizes.split && (payload_len = split_encode(m, block, n, scan, framed + ADAPT_BLOCK_HEADER_BYTES)) != 0) {
+        method = METHOD_SPLIT;
+    } else if (sizes.split && (payload_len = fields_encode(m, block, n, scan, framed + ADAPT_BLOCK_HEADER_BYTES)) != 0) {
+        method = METHOD_FIELDS;
+    } else if (entropy_256(block, n) >= SKIP_ENTROPY_256 && !model_has_repeat(m, block, n, scan)) {
         skip_bytes(m, block, n);
         memcpy(framed + ADAPT_BLOCK_HEADER_BYTES, block, n);
         payload_len = n;
@@ -840,13 +1151,10 @@ typedef struct trial_job {
     adapt_sizes sizes;
     const uint8_t *sample;
     size_t n;
-    uint8_t *coded;
-    size_t coded_cap;
+    size_t limit; /* exclusive, including the four termination bytes */
     /* the result: the size, or `failed` when no model could be made */
     size_t size;
     int failed;
-    /* the job owns `coded` (a batch's second and later jobs) */
-    int owns;
 #ifdef ADAPT_THREADS
     pthread_t thread;
     int threaded;
@@ -855,8 +1163,8 @@ typedef struct trial_job {
 
 static void trial_run(trial_job *j) {
     model *m = model_new(j->sizes);
-    size_t payload;
-    int precise;
+    arith_enc e;
+    size_t i;
     if (m == NULL) {
         j->failed = 1;
         return;
@@ -865,8 +1173,15 @@ static void trial_run(trial_job *j) {
      * coder too: the model chosen for a file is then the one versions 72,
      * 80 and 81 were given, and since no block is longer under the
      * precise coder than under theirs, neither is the file. */
-    payload = code_block(m, j->sample, j->n, j->coded, j->coded_cap, NULL, 0, &precise);
-    j->size = payload == 0 ? j->n : payload;
+    /* Trials need a count only. With zero capacity the coder counts
+     * settled bytes without touching an output buffer. The four final
+     * bytes are mandatory. Once a candidate cannot win, no subsequent
+     * byte can lower this bound and the model will be discarded. */
+    arith_enc_init(&e, NULL, 0);
+    for (i = 0; i < j->n && e.len + 4 < j->limit; i++) {
+        encode_byte(m, &e, NULL, j->sample[i]);
+    }
+    j->size = e.len + 4 < j->limit ? e.len + 4 : j->n;
     model_free(m);
 }
 
@@ -880,80 +1195,35 @@ static void *trial_thread(void *arg) {
 /* The most trials one batch holds: the two families' later sets. */
 #define TRIAL_BATCH 8
 
-/* Run `count` trials whose results do not depend on one another, in
- * order when `choice->workers` is 1 and otherwise that many at a time,
- * each on a thread with a model and an output buffer of its own. The
- * caller reads the sizes in the order it would have run the trials, so
- * the choice — and the file — is the same however they were scheduled
- * (RUN-5). Only an encode already granted the memory of several models
- * runs them at once (adapt_encode_stream_threads: the trials come before
- * any segment is in flight, so a trial's model stands where a worker's
- * will); every other encode keeps one model live at a time. A thread or
- * a buffer that cannot be had costs time only: that trial runs in line. */
-static adapt_status trials_run(trial_job *jobs, size_t count, const uint8_t *block, uint8_t *coded, size_t coded_cap,
+/* A worker owns one temporary model. Keep reductions in submission
+ * order even if thread creation fails and we run a job inline. */
+static adapt_status trials_run(trial_job *jobs, size_t count, const uint8_t *block,
                                model_choice *choice, adapt_error *error) {
-    size_t i, wave = choice->workers < 1 ? 1 : (size_t)choice->workers, at;
-    adapt_status status = ADAPT_OK;
-    for (i = 0; i < count; i++) {
-        jobs[i].sample = block;
-        jobs[i].coded = NULL;
-        jobs[i].coded_cap = 0;
-        jobs[i].size = 0;
-        jobs[i].failed = 0;
-        jobs[i].owns = 0;
-#ifdef ADAPT_THREADS
-        jobs[i].threaded = 0;
-#endif
-        choice->trials += 1;
-        choice->trial_bytes += jobs[i].n;
-    }
+    size_t i, at, wave = choice->workers < 1 ? 1 : (size_t)choice->workers;
     for (at = 0; at < count; at += wave) {
         size_t end = at + wave < count ? at + wave : count;
-        /* the wave's last job runs here, on the caller's buffer; the
-         * others on threads, where a thread and a buffer can be had */
-        for (i = at; i + 1 < end; i++) {
-#ifdef ADAPT_THREADS
-            jobs[i].coded_cap = jobs[i].n + CODED_SLACK;
-            jobs[i].coded = malloc(jobs[i].coded_cap);
-            if (jobs[i].coded != NULL) {
-                jobs[i].owns = 1;
-                if (pthread_create(&jobs[i].thread, NULL, trial_thread, &jobs[i]) == 0) {
-                    jobs[i].threaded = 1;
-                }
-            }
-#endif
-        }
+        int failed = 0;
         for (i = at; i < end; i++) {
-            int threaded = 0;
+            jobs[i].sample = block;
+            choice->trials++;
+            choice->trial_bytes += jobs[i].n; /* nominal sample length */
 #ifdef ADAPT_THREADS
-            threaded = jobs[i].threaded;
-#endif
-            if (!threaded) {
-                if (!jobs[i].owns) {
-                    jobs[i].coded = coded;
-                    jobs[i].coded_cap = coded_cap;
-                }
-                trial_run(&jobs[i]);
+            if (i + 1 < end && pthread_create(&jobs[i].thread, NULL, trial_thread, &jobs[i]) == 0) {
+                jobs[i].threaded = 1;
+                continue;
             }
+#endif
+            trial_run(&jobs[i]);
         }
         for (i = at; i < end; i++) {
 #ifdef ADAPT_THREADS
-            if (jobs[i].threaded) {
-                pthread_join(jobs[i].thread, NULL);
-            }
+            if (jobs[i].threaded) pthread_join(jobs[i].thread, NULL);
 #endif
-            if (jobs[i].owns) {
-                free(jobs[i].coded);
-            }
-            if (jobs[i].failed) {
-                status = fail(error, ADAPT_ERROR_ALLOCATION, 0, 0);
-            }
+            failed |= jobs[i].failed;
         }
-        if (status != ADAPT_OK) {
-            break;
-        }
+        if (failed) return fail(error, ADAPT_ERROR_ALLOCATION, 0, 0);
     }
-    return status;
+    return ADAPT_OK;
 }
 
 /* A job for the codes: `sizes` with this width and set, on `n` bytes. */
@@ -963,15 +1233,15 @@ static trial_job trial_of(adapt_sizes sizes, uint8_t class_code, uint8_t set_cod
     sizes.class_code = class_code;
     sizes.set_code = set_code;
     j.sizes = sizes;
-    j.n = n;
+    j.n = j.limit = n;
     return j;
 }
 
 /* One trial alone. */
 static adapt_status trial(adapt_sizes sizes, uint8_t class_code, uint8_t set_code, const uint8_t *sample, size_t n,
-                          uint8_t *coded, size_t coded_cap, size_t *size_out, model_choice *choice, adapt_error *error) {
+                          size_t *size_out, model_choice *choice, adapt_error *error) {
     trial_job j = trial_of(sizes, class_code, set_code, n);
-    adapt_status status = trials_run(&j, 1, sample, coded, coded_cap, choice, error);
+    adapt_status status = trials_run(&j, 1, sample, choice, error);
     if (status == ADAPT_OK) {
         *size_out = j.size;
     }
@@ -1004,7 +1274,7 @@ static adapt_status trial(adapt_sizes sizes, uint8_t class_code, uint8_t set_cod
  * block within PROOF_MARGIN of the full set's coding, which the width's
  * proof may already have made (`whole`, `have_whole`). */
 static adapt_status prove_set(adapt_sizes sizes, uint8_t class_code, uint8_t *set_code, const uint8_t *block, size_t n,
-                              uint8_t *coded, size_t coded_cap, size_t *whole, int *have_whole, model_choice *choice,
+                              size_t *whole, int *have_whole, model_choice *choice,
                               adapt_error *error) {
     size_t lean;
     adapt_status status;
@@ -1015,7 +1285,7 @@ static adapt_status prove_set(adapt_sizes sizes, uint8_t class_code, uint8_t *se
     /* the lean set on the block, and the full set where no proof coded it */
     jobs[0] = trial_of(sizes, class_code, *set_code, n);
     jobs[1] = trial_of(sizes, class_code, 0, n);
-    status = trials_run(jobs, *have_whole ? 1 : 2, block, coded, coded_cap, choice, error);
+    status = trials_run(jobs, *have_whole ? 1 : 2, block, choice, error);
     if (status != ADAPT_OK) {
         return status;
     }
@@ -1044,7 +1314,7 @@ static adapt_status prove_set(adapt_sizes sizes, uint8_t class_code, uint8_t *se
  * normal profile choose (ADAPT_MAX_KEYS_VERSION, ADAPT_NORMAL_KEYS_VERSION);
  * the fast and mid profiles, whose one arbiter has no such key, and the
  * adaptive and BMP variants keep the classic keys. */
-static adapt_status choose_keys(adapt_sizes sizes, const uint8_t *block, size_t n, uint8_t *coded, size_t coded_cap,
+static adapt_status choose_keys(adapt_sizes sizes, const uint8_t *block, size_t n,
                                 model_choice *choice, adapt_error *error) {
     size_t head = n < CLASS_SAMPLE ? n : CLASS_SAMPLE;
     int deep = n > 2 * head;
@@ -1067,8 +1337,9 @@ static adapt_status choose_keys(adapt_sizes sizes, const uint8_t *block, size_t 
     for (k = ADAPT_KEYS_TEXT; k <= ADAPT_KEYS_BINARY; k++) {
         sizes.keys = k;
         jobs[count++] = trial_of(sizes, choice->class_code, choice->set_code, head);
+        if (classic) jobs[count - 1].limit = deep ? SET_MARGIN(classic) : classic;
     }
-    status = trials_run(jobs, count, block, coded, coded_cap, choice, error);
+    status = trials_run(jobs, count, block, choice, error);
     if (status != ADAPT_OK) {
         return status;
     }
@@ -1090,7 +1361,7 @@ static adapt_status choose_keys(adapt_sizes sizes, const uint8_t *block, size_t 
 /* The model of a file from its first block: the period, the width, the
  * set and the keys, in that order, each chosen on what the earlier
  * choices fixed (the comment above choose_keys says how the keys are). */
-static adapt_status choose_model(adapt_sizes sizes, const uint8_t *block, size_t n, uint8_t *coded, size_t coded_cap,
+static adapt_status choose_model(adapt_sizes sizes, const uint8_t *block, size_t n,
                                  uint64_t workers, model_choice *choice, adapt_error *error) {
     /* ADAPT_CONTEXTS_LEAN: the set is given (set 3, and `lean` under the
      * max profile, both already in `sizes`); the width is still chosen.
@@ -1120,7 +1391,7 @@ static adapt_status choose_model(adapt_sizes sizes, const uint8_t *block, size_t
     /* the width trials run on the set the file will run: the given one,
      * else the full set the set trials start from */
     const uint8_t width_set = set_given ? sizes.set_code : 0;
-    status = trial(sizes, 0, width_set, block, head, coded, coded_cap, &coded_len[0], choice, error);
+    status = trial(sizes, 0, width_set, block, head, &coded_len[0], choice, error);
     if (status != ADAPT_OK) {
         return status;
     }
@@ -1136,7 +1407,7 @@ static adapt_status choose_model(adapt_sizes sizes, const uint8_t *block, size_t
         trial_job jobs[2];
         jobs[0] = trial_of(sizes, 1, width_set, head);
         jobs[1] = trial_of(sizes, 2, width_set, head);
-        status = trials_run(jobs, 2, block, coded, coded_cap, choice, error);
+        status = trials_run(jobs, 2, block, choice, error);
         if (status != ADAPT_OK) {
             return status;
         }
@@ -1160,7 +1431,7 @@ static adapt_status choose_model(adapt_sizes sizes, const uint8_t *block, size_t
             trial_job jobs[2];
             jobs[0] = trial_of(sizes, 0, width_set, n);
             jobs[1] = trial_of(sizes, candidate, width_set, n);
-            status = trials_run(jobs, 2, block, coded, coded_cap, choice, error);
+            status = trials_run(jobs, 2, block, choice, error);
             if (status != ADAPT_OK) {
                 return status;
             }
@@ -1194,8 +1465,9 @@ static adapt_status choose_model(adapt_sizes sizes, const uint8_t *block, size_t
         trial_job jobs[ADAPT_FAST_SETS];
         for (code = 1; code < ADAPT_FAST_SETS; code++) {
             jobs[code - 1] = trial_of(sizes, class_code, code, head);
+            jobs[code - 1].limit = choice_size;
         }
-        status = trials_run(jobs, ADAPT_FAST_SETS - 1, block, coded, coded_cap, choice, error);
+        status = trials_run(jobs, ADAPT_FAST_SETS - 1, block, choice, error);
         if (status != ADAPT_OK) {
             return status;
         }
@@ -1207,7 +1479,7 @@ static adapt_status choose_model(adapt_sizes sizes, const uint8_t *block, size_t
             }
         }
         if (deep) {
-            status = prove_set(sizes, class_code, &set_code, block, n, coded, coded_cap, &whole, &have_whole, choice, error);
+            status = prove_set(sizes, class_code, &set_code, block, n, &whole, &have_whole, choice, error);
             if (status != ADAPT_OK) {
                 return status;
             }
@@ -1234,7 +1506,9 @@ static adapt_status choose_model(adapt_sizes sizes, const uint8_t *block, size_t
          * below asks for, whatever their order. */
         jobs[0] = trial_of(sizes, class_code, families[0][0], head);
         jobs[1] = trial_of(sizes, class_code, families[1][0], head);
-        status = trials_run(jobs, 2, block, coded, coded_cap, choice, error);
+        /* Unlike fast and keyed comparisons, an equal size can win. */
+        if (choice_size < head) jobs[0].limit = jobs[1].limit = choice_size + 1;
+        status = trials_run(jobs, 2, block, choice, error);
         if (status != ADAPT_OK) {
             return status;
         }
@@ -1249,10 +1523,11 @@ static adapt_status choose_model(adapt_sizes sizes, const uint8_t *block, size_t
             }
             for (k = 1; k < 4 && families[f][k] != 0; k++) {
                 jobs[count++] = trial_of(sizes, class_code, families[f][k], head);
+                if (choice_size < head) jobs[count - 1].limit = choice_size + 1;
             }
         }
         if (count != 0) {
-            status = trials_run(jobs, count, block, coded, coded_cap, choice, error);
+            status = trials_run(jobs, count, block, choice, error);
             if (status != ADAPT_OK) {
                 return status;
             }
@@ -1286,7 +1561,7 @@ static adapt_status choose_model(adapt_sizes sizes, const uint8_t *block, size_t
             }
         }
         if (deep) {
-            status = prove_set(sizes, class_code, &set_code, block, n, coded, coded_cap, &whole, &have_whole, choice, error);
+            status = prove_set(sizes, class_code, &set_code, block, n, &whole, &have_whole, choice, error);
             if (status != ADAPT_OK) {
                 return status;
             }
@@ -1296,7 +1571,7 @@ static adapt_status choose_model(adapt_sizes sizes, const uint8_t *block, size_t
 chosen:
     choice->class_code = class_code;
     choice->set_code = set_code;
-    return choose_keys(sizes, block, n, coded, coded_cap, choice, error);
+    return choose_keys(sizes, block, n, choice, error);
 }
 
 /* ------------------------------------------------------------------------
@@ -2216,7 +2491,7 @@ static adapt_status encode_blocks(adapt_read_fn read, void *read_context, adapt_
      * From here on the coder reads the transform, its first block first,
      * and chooses its model from that. */
     if (sizes.text == ADAPT_TEXT_ON ||
-        (sizes.text == ADAPT_TEXT_AUTO && !sizes.adaptive && !sizes.bmp && text_detect(block, n))) {
+        (sizes.text == ADAPT_TEXT_AUTO && !sizes.split && !sizes.adaptive && !sizes.bmp && text_detect(block, n))) {
         sizes.text = ADAPT_TEXT_ON;
         /* the max profile is written sized under the transform, its
          * arbiters starting at 1/32 (ADAPT_SIZING_LOW_START) */
@@ -2244,7 +2519,9 @@ static adapt_status encode_blocks(adapt_read_fn read, void *read_context, adapt_
     sizes.keys = ADAPT_KEYS_CLASSIC;
     trials = 0;
     trial_bytes = 0;
-    if (n == 0 || (entropy_256(block, n) >= SKIP_ENTROPY_256 && !repeats_within(block, n, scan))) {
+    /* A split stream uses the fixed mid set. Sampling raw hashes would
+     * select a class history for bytes the predictor will never see. */
+    if (sizes.split || n == 0 || (entropy_256(block, n) >= SKIP_ENTROPY_256 && !repeats_within(block, n, scan))) {
         sizes.class_code = 0;
         sizes.set_code = sizes.contexts == ADAPT_CONTEXTS_LEAN ? 3 : 0;
         sizes.period = 0;
@@ -2252,7 +2529,7 @@ static adapt_status encode_blocks(adapt_read_fn read, void *read_context, adapt_
         model_choice choice;
         /* a threaded encode holds the memory of `workers` models; no
          * segment is in flight yet, so its trials may use it */
-        status = choose_model(sizes, block, n, framed, framed_cap, workers >= 2 && sizes.segmented ? workers : 1, &choice,
+        status = choose_model(sizes, block, n, workers >= 2 && sizes.segmented ? workers : 1, &choice,
                               error);
         if (status != ADAPT_OK) {
             goto done;
@@ -2270,7 +2547,7 @@ static adapt_status encode_blocks(adapt_read_fn read, void *read_context, adapt_
         status = fail(error, ADAPT_ERROR_BAD_HEADER, 0, 0);
         goto done;
     }
-    sizes.x86 = !sizes.bmp && !text && x86_detect(block, n);
+    sizes.x86 = !sizes.split && !sizes.bmp && !text && x86_detect(block, n);
     if (sizes.x86 || sizes.bmp) {
         if (adapt_encode_memory_bound(sizes) > max_memory) {
             sizes.x86 = 0;

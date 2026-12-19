@@ -77,6 +77,13 @@ class SafetyTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
+    def file_limit_env(self):
+        # RLIMIT_FSIZE also truncates libgcov's exit-time writes to 1 KiB.
+        # Keep these partial counters separate from the suite's merge input.
+        if "GCOV_PREFIX" in os.environ:
+            return dict(os.environ, GCOV_PREFIX=str(self.root / "limited-gcov"))
+        return None
+
     def decode(self, source="-", data=None, *options, memory_limit=None):
         def constrain():
             import resource
@@ -273,7 +280,7 @@ int renameat2(int a, const char *b, int c, const char *d, unsigned int flags) {
         destination = self.root / "output"
         run = subprocess.run([str(CADAPT), "decode", "-", "-o", str(destination)],
                              input=archive([entry(1, "dir")[:-2] + b"\x01\x00" + attribute]),
-                             capture_output=True, preexec_fn=constrain, timeout=30)
+                             capture_output=True, preexec_fn=constrain, timeout=30, env=self.file_limit_env())
         self.assertEqual(run.returncode, 128 + signal.SIGXFSZ, run.stderr)
         self.assertIn(b"cannot defer directory metadata", run.stderr)
         self.assertFalse(destination.exists())
@@ -288,7 +295,7 @@ int renameat2(int a, const char *b, int c, const char *d, unsigned int flags) {
 
         fixture = Path(__file__).with_name("vectors") / "legacy-max2-always.adpt"
         run = subprocess.run([str(CADAPT), "decode", str(fixture), "-o", "-"],
-                             capture_output=True, preexec_fn=constrain, timeout=30)
+                             capture_output=True, preexec_fn=constrain, timeout=30, env=self.file_limit_env())
         self.assertEqual(run.returncode, 128 + signal.SIGXFSZ, run.stderr)
         self.assertEqual(run.stdout, b"")
 
@@ -579,7 +586,8 @@ int renameat2(int a, const char *b, int c, const char *d, unsigned int flags) {
                 target = self.root / label
                 target.write_bytes(b"keep target")
                 result = subprocess.run([str(CADAPT), *args, "-o", str(target), "--force"], input=data,
-                                        capture_output=True, timeout=30, preexec_fn=limit_file_size)
+                                        capture_output=True, timeout=30, preexec_fn=limit_file_size,
+                                        env=self.file_limit_env())
                 self.assertEqual(result.returncode, 128 + signal.SIGXFSZ, result.stderr)
                 self.assertEqual(target.read_bytes(), b"keep target")
                 self.assertEqual(list(self.root.glob(".cadapt-*.part")), [])

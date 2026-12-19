@@ -149,7 +149,7 @@ def prepare_fixtures(directory: Path, quick: bool) -> list[Path]:
         for name in (
             "adapt_model.h", "adapt_constants.h", "adapt_states.h", "adapt_coder.h", "adapt_tables.h",
             "adapt_model_state.h", "adapt_model_byte.h", "adapt_model_bit.h", "adapt_model_new.h",
-            "adapt_blocks.h", "adapt_crc32.h",
+            "adapt_blocks.h", "adapt_crc32.h", "adapt_split.h",
         )
     )
     data["binary.elf"] = (telemetry.ROOT / "adpat/c/build/cadapt").read_bytes()

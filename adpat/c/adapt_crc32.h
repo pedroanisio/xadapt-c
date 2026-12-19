@@ -68,6 +68,8 @@ static inline uint64_t le64(const uint8_t *p) {
     return (uint64_t)le32(p) | (uint64_t)le32(p + 4) << 32;
 }
 
+#include "adapt_split.h"
+
 static inline int sizes_valid(adapt_sizes s) {
     return s.table_log >= TABLE_LOG_MIN && s.table_log <= TABLE_LOG_MAX && s.match_log >= MATCH_LOG_MIN &&
            s.match_log <= MATCH_LOG_MAX && s.window_log >= WINDOW_LOG_MIN && s.window_log <= WINDOW_LOG_MAX &&
@@ -85,6 +87,7 @@ static inline int sizes_valid(adapt_sizes s) {
            s.model2 <= 1 && (!s.model2 || s.max) &&
            s.precise <= 1 && (!s.precise || (s.model2 && !s.adaptive && !s.bmp)) &&
            s.mid <= 1 && (!s.mid || (!s.fast && !s.max && !s.adaptive && !s.bmp && s.set_code == 0)) &&
+           s.split <= 1 && (!s.split || (s.mid && !s.x86 && s.text != ADAPT_TEXT_ON && s.contexts == ADAPT_CONTEXTS_AUTO)) &&
            s.keys <= ADAPT_KEYS_BINARY &&
            (s.keys == ADAPT_KEYS_CLASSIC || (s.max ? s.model2 != 0 : !s.fast && !s.mid && !s.adaptive && !s.bmp));
 }
@@ -109,6 +112,9 @@ static inline adapt_status parse_block_header(const uint8_t *header, uint8_t *me
         return fail(error, ADAPT_ERROR_BAD_BLOCK, 0, 0);
     }
     switch (m) {
+        case METHOD_FIELDS:
+        case METHOD_RECORD:
+        case METHOD_SPLIT:
         case METHOD_MODELED:
         case METHOD_MODELED_PRECISE:
             if (!(p >= 4 && p < r)) {
@@ -176,13 +182,23 @@ static inline adapt_status read_block(const uint8_t *src, size_t len, size_t *po
     return ADAPT_OK;
 }
 
-/* Bytes the run tables, arbiter weights and line buffers occupy under a
- * profile. */
-static inline uint64_t side_table_bytes(int fast, int max, int compact, int model2) {
+/* Extra arbiters of the multiple-arbiter profiles. Also the historical
+ * reservation for fast/mid when selecting the context table size. */
+static inline uint64_t extra_arbiter_bytes(int max, int compact, int model2) {
+    uint64_t wbytes = model2 ? 2 : 4;
+    return (uint64_t)(MIXER2_SETS + 2 * MIXER34_SETS(compact) + EXTRA_SETS_OF(model2)) *
+               ARBITER_STRIDE(0, max) * wbytes + (uint64_t)FINAL_SETS * (FINAL_INPUTS + 1) * 4;
+}
+
+static inline uint64_t calibration_bytes(int max, int compact) {
+    return (uint64_t)(APM_CONTEXTS + APM2_CONTEXTS(max, compact)) * APM_BUCKETS * 2;
+}
+
+/* Bytes the run tables, arbiter weights and line buffers occupy. */
+static inline uint64_t side_table_bytes(int fast, int mid, int max, int compact, int model2) {
     uint64_t wbytes = model2 ? 2 : 4;
     return (uint64_t)RUNS_OF(max) * RUN_SLOTS * 4 + (uint64_t)MIXER_SETS * ARBITER_STRIDE(fast, max) * wbytes +
-           (uint64_t)(MIXER2_SETS + 2 * MIXER34_SETS(compact) + EXTRA_SETS_OF(model2)) * ARBITER_STRIDE(0, max) * wbytes +
-           (uint64_t)FINAL_SETS * (FINAL_INPUTS + 1) * 4 + 2 * ROW_MAX;
+           (fast || mid ? 0 : extra_arbiter_bytes(max, compact, model2)) + 2 * ROW_MAX;
 }
 
 /* Bytes one block's workspace takes: the block, its coded form, the framed
@@ -351,7 +367,8 @@ static inline adapt_status counter_end(const segment_counter *c, adapt_error *er
 /* Whether a method byte is a block's — stored, modeled, or modeled under
  * the precise coder — rather than a marker's. */
 static inline int method_is_block(uint8_t method) {
-    return method <= METHOD_STORED_SKIPPED || method == METHOD_MODELED_PRECISE;
+    return method <= METHOD_STORED_SKIPPED || method == METHOD_MODELED_PRECISE || method == METHOD_SPLIT || method == METHOD_RECORD ||
+           method == METHOD_FIELDS;
 }
 
 typedef struct block_decoder {
@@ -363,6 +380,18 @@ typedef struct block_decoder {
 static inline adapt_status decode_block(block_decoder *d, uint8_t method, size_t raw, const uint8_t *payload, size_t payload_len,
                                  uint8_t *out, adapt_error *error) {
     switch (method) {
+        case METHOD_FIELDS:
+            if (!d->m->split) return fail(error, ADAPT_ERROR_BAD_METHOD, method, 0);
+            if (!fields_decode(d->m, raw, payload, payload_len, out)) return fail(error, ADAPT_ERROR_BAD_BLOCK, 0, 0);
+            break;
+        case METHOD_RECORD:
+            if (!d->m->split) return fail(error, ADAPT_ERROR_BAD_METHOD, method, 0);
+            if (!record_decode(d->m, raw, payload, payload_len, out)) return fail(error, ADAPT_ERROR_BAD_BLOCK, 0, 0);
+            break;
+        case METHOD_SPLIT:
+            if (!d->m->split) return fail(error, ADAPT_ERROR_BAD_METHOD, method, 0);
+            if (!split_decode(d->m, raw, payload, payload_len, out)) return fail(error, ADAPT_ERROR_BAD_BLOCK, 0, 0);
+            break;
         case METHOD_MODELED_PRECISE:
             /* only a version of the precise coder carries it */
             if (!d->m->precise) {

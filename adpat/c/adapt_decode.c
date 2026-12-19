@@ -139,6 +139,7 @@ adapt_status adapt_read_header(const uint8_t *header, size_t len, adapt_sizes *s
     s.fast = stream->profile == ADAPT_PROFILE_FAST;
     s.max = stream->profile == ADAPT_PROFILE_MAX;
     s.mid = stream->mid;
+    s.split = version == ADAPT_SPLIT_VERSION;
     s.text = stream->text ? ADAPT_TEXT_ON : 0;
     s.keys = stream->keys;
     s.precise = stream->precise;
@@ -280,8 +281,8 @@ uint64_t adapt_table_blocks(adapt_sizes sizes) {
 
 uint64_t adapt_model_bytes(adapt_sizes sizes) {
     return table_blocks(sizes) * 16 + (sizes.fast ? O1_BYTES : 0) + ((uint64_t)1 << sizes.match_log) * 4 +
-           (uint64_t)(APM_CONTEXTS + APM2_CONTEXTS(sizes.max, sizes.compact)) * APM_BUCKETS * 2 +
-           side_table_bytes(sizes.fast, sizes.max, sizes.compact, sizes.model2) +
+           (sizes.fast ? 0 : calibration_bytes(sizes.max, sizes.compact)) +
+           side_table_bytes(sizes.fast, sizes.mid, sizes.max, sizes.compact, sizes.model2) +
            ((uint64_t)1 << sizes.window_log) + (sizes.adaptive ? sizeof(adaptive_model) : 0);
 }
 

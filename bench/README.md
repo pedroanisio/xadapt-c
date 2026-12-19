@@ -26,6 +26,12 @@ python3 -B bench/telemetry.py run --output "$BENCH_OUTPUT" --repeats 3
 python3 -B bench/telemetry.py plot "$BENCH_OUTPUT" --output "$BENCH_PLOTS"
 ```
 
+For digest-heavy files use `--profiles normal mid split` to separate the
+effect of the mid predictor from the split transform. The container summary
+counts split blocks and their unmodeled binary bytes. With codec_bench.py,
+`--only cadapt-default,cadapt-split-3` compares default against split at
+the 32 MiB tier. Use the same named input for both measurements.
+
 The default input is the decompressed enwik8 member of
 `static/corpus/enwik8.zip`. Runs default to normal, fast and max profiles,
 one thread and a 674 MiB requested budget. `--memory` requests a byte budget

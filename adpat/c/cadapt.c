@@ -53,7 +53,7 @@ enum { ALLOCATION_AUTO = 0, ALLOCATION_CONTEXT = 1, ALLOCATION_WINDOW = 2 };
 
 /* The command line's own version, not a portability detail: it stays here,
  * where tools/provenance.py reads it. */
-#define CADAPT_VERSION "0.13.0"
+#define CADAPT_VERSION "0.14.0"
 
 /* Only the command thread reads cancellation state. A handler, including
  * one delivered to a codec worker, only writes to this nonblocking pipe.
@@ -195,7 +195,7 @@ static void print_usage(FILE *stream) {
             "usage:\n"
             "  cadapt encode <input> [-o <output>] [--force] [--verify | --no-verify] [--explain] [--fast | --mid | --max] [-0 .. -11]\n"
             "                [--threads <n>] [--segment-bytes <bytes>]\n"
-            "                [--adaptive rates|sparse|retained|auto] [--transform bmp|text|none] [--allocation auto|window|context]\n"
+            "                [--adaptive rates|sparse|retained|auto] [--transform bmp|text|split|none] [--allocation auto|window|context]\n"
             "                [--contexts auto|lean]\n"
             "  cadapt decode <input> [-o <output>] [--force] [--max-output <bytes>] [--max-memory <bytes>] [--threads <n>]\n"
             "  cadapt info   <file>\n"
@@ -211,6 +211,7 @@ static void print_usage(FILE *stream) {
             "--adaptive auto keeps the smallest complete container among eligible base,\n"
             "adaptive and BMP candidates. It uses up to eight sequential encodes and\n"
             "temporary disk for the input and two containers. Proof requires --verify.\n"
+            "--transform split uses mid and separates dense digest fields per block.\n"
             "--transform bmp requires an eligible uncompressed 24-bit BMP.\n"
             "--transform text builds a reversible dictionary from the input; it is selected\n"
             "automatically for eligible text of known length at least 8 MiB. Use\n"
@@ -1307,7 +1308,7 @@ done:
 typedef struct encode_options {
     int force, verify, no_verify, fast, mid, max;
     unsigned adaptive;
-    int bmp, context_first, lean_contexts, text_transform, explain;
+    int bmp, split, context_first, lean_contexts, text_transform, explain;
     uint64_t max_memory, threads, segment_bytes;
     int is_folder;
     char folder_name[4096];
@@ -1364,13 +1365,16 @@ static int encode_parse_profile(encode_options *options, const args *a) {
             if (options->fast || options->adaptive == 4 || options->is_folder)
                 return usage_error("--transform bmp requires a file/pipe and normal, max or an explicit adaptive profile%s", "");
             options->bmp = 1;
+        } else if (strcmp(text, "split") == 0) {
+            options->mid = options->split = 1;
+            options->text_transform = ADAPT_TEXT_OFF;
         } else if (strcmp(text, "text") == 0) {
             if (options->adaptive != 0) return usage_error("--transform text cannot be combined with --adaptive%s", "");
             options->text_transform = ADAPT_TEXT_ON;
         } else if (strcmp(text, "none") == 0) {
             options->text_transform = ADAPT_TEXT_OFF;
         } else {
-            return usage_error("--transform: expected bmp, text or none: %s", text);
+            return usage_error("--transform: expected bmp, text, split or none: %s", text);
         }
     }
     if (options->fast && options->max) return usage_error("--fast and --max are two profiles; pass one%s", "");
@@ -1527,6 +1531,7 @@ static int encode_choose_sizes(encode_job *job) {
     }
     if (options->fast) *sizes = adapt_sizes_fast(*sizes);
     if (options->mid) *sizes = adapt_sizes_mid(*sizes);
+    sizes->split = (uint8_t)options->split;
     if (options->max && options->adaptive == 0) *sizes = adapt_sizes_max(*sizes);
 #ifdef ADAPT_SIZES_OVERRIDE
     /* Development-only sizes, past the tier, for pressure experiments. */
@@ -1930,6 +1935,7 @@ static int info_command(int argc, char **argv) {
            : sizes.compact             ? " (compact side tables)"
                                        : "");
     printf("x86 transform   %s\n", sizes.x86 ? "yes" : "no");
+    if (sizes.split) printf("split transform enabled\n");
     printf("text transform  %s\n", sizes.text == ADAPT_TEXT_ON ? "yes" : "no");
     printf("arbiter start   %s\n", sizes.low_start ? "1/32" : "1/4");
     if (!sizes.fast && !sizes.mid) {

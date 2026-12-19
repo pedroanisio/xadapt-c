@@ -6,7 +6,7 @@
  * encoder's class, context-set, period and segment choices to files it
  * wrote.
  *
- * Authored by Pedro Anisio de Luna e Silva (pedroanisio@faz.ai), 2026-09-12.
+ * Authored by Pedro Anisio de Luna e Silva, 2026-09-12.
  *
  *   test_adapt_encode <vectors-dir>
  */
@@ -161,6 +161,14 @@ static void test_context_allocation(void) {
     s = adapt_sizes_fast(s);
     CHECK_STATUS(adapt_sizes_prioritize_context(1, 100000000, ADAPT_DEFAULT_MAX_MEMORY, 2, ADAPT_SEGMENT_BYTES, &s, &error), ADAPT_OK);
     CHECK(adapt_sizes_valid(s) && s.fast && s.table_log <= ADAPT_FAST_TABLE_LOG_MAX);
+    /* Tier -3 previously chose 2^19 recall entries for this input.
+     * A smaller arena must not silently change the encoded header. */
+    budget = (uint64_t)32 << 20;
+    CHECK_STATUS(adapt_sizes_for_input(1, 705357, budget, &s, &error), ADAPT_OK);
+    s = adapt_sizes_fast(s);
+    CHECK_STATUS(adapt_sizes_prioritize_context(1, 705357, budget, 1, ADAPT_SEGMENT_BYTES, &s, &error), ADAPT_OK);
+    CHECK(s.table_log == 17 && s.match_log == 19 && s.window_log == 20);
+    CHECK(adapt_model_bytes(s) < ((uint64_t)8 << 20));
 }
 
 /* An input the table cannot serve in full, at a budget that holds more

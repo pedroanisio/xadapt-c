@@ -67,6 +67,24 @@ class FetchCorpusTest(unittest.TestCase):
             code = fetch_corpus.main(["--manifest", str(self.manifest), "--destination", str(self.destination), *args])
         return code, out.getvalue()
 
+    def test_mirror_only_on_transport_failure_and_with_both_hashes(self) -> None:
+        data = self.zip_path.read_bytes()
+        mirror = dict(url=self.zip_path.as_uri(), archive_bytes=len(data),
+                      archive_sha256=sha(data), member_prefix="corpus/")
+        corpus = dict(name="example", url=(self.root / "offline").as_uri(),
+                      archive_bytes=1, archive_sha256="0" * 64, mirror=mirror,
+                      files=[dict(name=k, bytes=len(v), sha256=sha(v)) for k, v in self.files.items()])
+        with contextlib.redirect_stderr(io.StringIO()):
+            fetch_corpus.fetch(corpus, self.destination)
+            self.assertEqual(len(fetch_corpus.check(corpus, self.destination)), 2)
+            with self.assertRaises(fetch_corpus.FetchError):
+                fetch_corpus.fetch(dict(corpus, url=self.zip_path.as_uri()), self.destination)
+            with self.assertRaises(fetch_corpus.FetchError):
+                fetch_corpus.fetch(dict(corpus, mirror=dict(mirror, archive_sha256="0" * 64)), self.destination)
+            corpus["files"][0]["sha256"] = "0" * 64
+            with self.assertRaises(fetch_corpus.FetchError):
+                fetch_corpus.fetch(corpus, self.destination)
+
     def test_fetch_unpacks_both_archive_kinds_and_check_agrees(self) -> None:
         code, text = self.run_main()
         self.assertEqual(code, 0, text)

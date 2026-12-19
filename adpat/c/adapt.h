@@ -323,6 +323,10 @@ extern "C" {
 #define ADAPT_MAX_PRECISE_METADATA_VERSION 89u
 #define ADAPT_MAX_PRECISE_KEYS_METADATA_VERSION 90u
 #define ADAPT_MAX_PRECISE_KEYS_BINARY_METADATA_VERSION 91u
+
+/* Mid predictor with optional block-local digest separation (methods 7, 8 and 10). */
+#define ADAPT_SPLIT_VERSION 92u
+#define ADAPT_SPLIT_METADATA_VERSION 93u
 /* Bits of the probability the coder splits its interval by. */
 #define ADAPT_CODER_BITS 12u
 #define ADAPT_CODER_BITS_PRECISE 16u
@@ -457,6 +461,8 @@ static const adapt_version_info ADAPT_VERSIONS[] = {
     ADAPT_VERSION_ROW_PRECISE(89, 86, 1, ADAPT_PROFILE_MAX, 0, 0, 0, 0, 0, 0, ADAPT_TRAILING_SIZING, 0),
     ADAPT_VERSION_ROW_PRECISE(90, 87, 1, ADAPT_PROFILE_MAX, 0, 0, 0, 0, 0, 0, ADAPT_TRAILING_SIZING, ADAPT_KEYS_TEXT),
     ADAPT_VERSION_ROW_PRECISE(91, 88, 1, ADAPT_PROFILE_MAX, 0, 0, 0, 0, 0, 0, ADAPT_TRAILING_SIZING, ADAPT_KEYS_BINARY),
+    ADAPT_VERSION_ROW(92, 92, 0, ADAPT_PROFILE_MID, 0, 0, 0, 0, 0, 1, ADAPT_TRAILING_NONE, 0),
+    ADAPT_VERSION_ROW(93, 92, 1, ADAPT_PROFILE_MID, 0, 0, 0, 0, 0, 1, ADAPT_TRAILING_NONE, 0),
 };
 #define ADAPT_VERSION_COUNT (sizeof(ADAPT_VERSIONS) / sizeof(ADAPT_VERSIONS[0]))
 
@@ -713,6 +719,9 @@ typedef struct adapt_sizes {
      * whatever the caller's value, and a decoder from the version. Only
      * with `model2`. */
     uint8_t precise;
+    /* Opt in after adapt_sizes_mid(). Incompatible with explicit text,
+     * x86, adaptive, BMP, lean contexts and the other profiles. */
+    uint8_t split;
 } adapt_sizes;
 
 /* Blocks of the context table `sizes` describes: 2^table_log, or with a
