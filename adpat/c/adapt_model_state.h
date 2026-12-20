@@ -419,6 +419,9 @@ static inline void slots_refresh(model *m) {
     const size_t hashed = m->hashed;
     uint8_t **cbase = m->cbase;
     uint8_t *cur = m->cur;
+    /* Split is always scalar in the context memories. Only max/v3
+     * reads cbase and cur; there is nothing to refresh here. */
+    if (m->split) return;
     cbase[0] = m->o0[m->o0_blk & 31];
     for (i = 0; i < hashed; i++) {
         cbase[1 + i] = m->base[i];
@@ -448,6 +451,16 @@ static inline void claim_chain(model *m) {
     size_t i, j;
     uint8_t stamp;
     int candidate = 0;
+    if (m->split) {
+        /* The scalar updates already honor aliasing in claim order;
+         * never construct the vector-path collision index for split. */
+        for (i = 0; i < m->hashed; i++) {
+            size_t blk = claim(m, m->h[i]);
+            m->blk[i] = blk;
+            m->base[i] = m->table + blk * BLOCK;
+        }
+        return;
+    }
     if (++m->alias_stamp == 0) {
         memset(m->alias_seen, 0, sizeof(m->alias_seen));
         m->alias_stamp = 1;

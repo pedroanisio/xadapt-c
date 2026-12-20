@@ -258,10 +258,19 @@ The mid predictor has its own compile-time dispatch in both scalar and
 x86-64-v3 paths; unused arbiter keys are not computed. RECORD alias lookup
 uses a hashed index over the same 256-entry ring (newest exact stem
 first), not a linear scan. SHA-256 Base64url fields convert in groups,
-with the same alphabet and canonical tail checks. Split decoding omits
-the two speculative hash sets for unknown bytes, while known-byte
-encoding keeps its prefetch plans. These optimizations do not change
-the coded bytes or the format.
+with the same alphabet and canonical tail checks. The compact split
+profile uses actual claims rather than speculative nibble or future-byte
+prefetch plans on both sides; next-bit arbiter and calibration prefetches
+remain. Its scalar memories already resolve aliases in claim order, so
+the max/v3-only alias index and vector state refresh are redundant.
+The split profile also skips max-only nesting, lowercase word, indirect
+and related histories, keeping its word, optional class, line and recall
+histories. The standard six-context split configuration computes its
+live context and run hashes directly; other configurations retain the
+generic path. Shadow-check builds compare the specialized hashes with
+the generic calculation. A block with fewer cache-directory markers than the minimum
+pair count declines method 12 before parsing rows. These optimizations
+do not change the coded bytes or the format.
 
 
 #### Method 12

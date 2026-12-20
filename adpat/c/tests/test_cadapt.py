@@ -156,6 +156,19 @@ class SplitTest(CodecTest):
         for cap in ("--max-memory", "--max-output"):
             self.assert_failure(self.run_codec("decode", "-", cap, "1", data=packed))
 
+    def test_split_scalar_bookkeeping_compatibility(self):
+        # Split never reads the max-only nesting/lowercase/indirect
+        # histories or the vector alias scratch. Exercise these byte
+        # classes in an ordinary modeled split block and pin old bytes.
+        raw = b"".join(b"<TAg%04d>[[Name]]{{Class}}/A_B-c,field=%d|%08x\n" %
+                       (i % 37, i % 97, i * 17) for i in range(900))
+        packed = self.run_codec("encode", "-", "-3", "--transform", "split", data=raw)
+        self.assertEqual(packed.returncode, 0, packed.stderr)
+        self.assertEqual(packed.stdout[8], 1)
+        self.assertEqual(hashlib.sha256(packed.stdout).hexdigest(),
+                         "17deaa288e474c8e3f514eff81755255542731596b7f2f9eec28132ac8a51156")
+        self.assertEqual(self.run_codec("decode", "-", data=packed.stdout).stdout, raw)
+
     def test_split_cross_block_and_fallback(self):
         field = (VECTORS / "split.bin").read_bytes()
         # One split block with repeats, literal NULs, a noncanonical

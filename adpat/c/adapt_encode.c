@@ -1121,11 +1121,13 @@ static size_t record_pairs_encode(model *m, const uint8_t *block, size_t n, uint
     uint8_t inner;
     int warm = n >= 32768 && !m->n;
     if (n < 4096) return 0;
-    /* Fast refusal for blocks having no cache directory. */
+    /* Every omitted row requires a literal cache-directory marker.
+     * Fewer than the minimum markers cannot yield a viable pair block. */
     {
         const uint8_t *p = block, *end = block + n;
+        size_t hits = 0;
         while ((p = memchr(p, '_', (size_t)(end - p))) != NULL) {
-            if (end - p >= 12 && !memcmp(p, "__pycache__/", 12)) break;
+            if (end - p >= 12 && !memcmp(p, "__pycache__/", 12) && ++hits >= RECORD_PAIR_MIN) break;
             p++;
         }
         if (!p) return 0;

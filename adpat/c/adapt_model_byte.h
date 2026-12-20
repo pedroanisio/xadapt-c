@@ -33,7 +33,7 @@ static inline void hash_kinds(const model *m, const byte_view *v, int fast, uint
     uint64_t c = v->c8;
     hk[H_O2] = mix64((c & 0xFFFF) | ((uint64_t)2 << 56));
     if (!fast) {
-        hk[H_O1] = mix64((c & 0xFF) | ((uint64_t)1 << 56));
+        hk[H_O1] = m->split ? 0 : mix64((c & 0xFF) | ((uint64_t)1 << 56));
         hk[H_O3] = mix64((c & 0xFFFFFF) | ((uint64_t)3 << 56));
         hk[H_O4] = mix64((c & 0xFFFFFFFFull) | ((uint64_t)4 << 56));
         hk[H_O6] = mix64((c & 0xFFFFFFFFFFFFull) | ((uint64_t)6 << 56));
@@ -145,6 +145,61 @@ static inline void keys_rows(int keys, size_t row_mask, uint64_t classes, uint32
     *row4 = ((size_t)(k4 >> 48) & row_mask) * 256;
 }
 
+/* A default split stream packs exactly O2, O3, O4, O6, word and
+ * record, in that order. Build those hashes directly from live state
+ * rather than copying the max-profile byte view. Unusual compatible
+ * headers (including a class history or period) use the generic path. */
+static inline void start_split_byte(model *m) {
+    const uint64_t c = m->c8;
+    const uint64_t word = m->word;
+    const uint64_t rh = mix64(word != 0 ? (word ^ ((uint64_t)13 << 56)) :
+                                         ((c & 0xFF) | ((uint64_t)13 << 56)));
+    const size_t line = m->line_pos < ROW_MAX - 1 ? m->line_pos : ROW_MAX - 1;
+    const size_t line_next = line < ROW_MAX - 1 ? line + 1 : ROW_MAX - 1;
+    const uint64_t field = m->field_idx < 63 ? m->field_idx : 63;
+    m->c0 = 1;
+    m->bitpos = 0;
+    m->node = 1;
+    m->o0_blk = 0;
+    m->h[0] = mix64((c & 0xFFFF) | ((uint64_t)2 << 56));
+    m->h[1] = mix64((c & 0xFFFFFF) | ((uint64_t)3 << 56));
+    m->h[2] = mix64((c & 0xFFFFFFFFull) | ((uint64_t)4 << 56));
+    m->h[3] = mix64((c & 0xFFFFFFFFFFFFull) | ((uint64_t)6 << 56));
+    m->h[4] = mix64(word != 0 ? word : ((c & 0xFF) | ((uint64_t)7 << 56)));
+    m->h[5] = mix64((uint64_t)m->prow[line] | (uint64_t)m->prow[line_next] << 8 |
+                    (c & 0xFF) << 16 | field << 24 | ((uint64_t)15 << 56));
+#ifdef ADAPT_SHADOW_CHECK
+    {
+        byte_view v;
+        uint64_t hk[HASHED], check_rh;
+        view_now(m, &v);
+        hash_kinds(m, &v, 0, hk, &check_rh);
+        for (size_t i = 0; i < m->hashed; i++) {
+            if (hk[m->kind[i]] != m->h[i] || rh != check_rh) {
+                fprintf(stderr, "split hash mismatch at byte %llu\n", (unsigned long long)m->n);
+                abort();
+            }
+        }
+    }
+#endif
+    m->ridx[0] = (size_t)(c & 0xFFFF);
+    m->ridx[1] = RUN_SLOTS + ((size_t)rh & (RUN_SLOTS - 1));
+    m->rtag[0] = 1;
+    m->rtag[1] = ((uint32_t)(rh >> 40) & 0xFF) | 1;
+    for (size_t i = 0; i < BASE_RUNS; i++) {
+        const uint32_t entry = m->rtab[m->ridx[i]];
+        if ((entry >> 16) == m->rtag[i]) {
+            m->rbyte[i] = entry & 0xFF;
+            m->rcnt[i] = (entry >> 8) & 0xFF;
+        } else {
+            m->rbyte[i] = 0;
+            m->rcnt[i] = 0;
+        }
+    }
+    claim_chain(m);
+    m->apm2_row = ((size_t)(mix64((c & 0xFFFF) | ((uint64_t)21 << 56)) >> 46) & (m->apm2_mask >> 8)) << 8;
+}
+
 static inline void start_byte(model *m, int fast) {
     uint64_t c = m->c8;
     uint64_t rh;
@@ -153,6 +208,10 @@ static inline void start_byte(model *m, int fast) {
     /* Every kind's hash, then the kinds this file runs packed into their
      * slots; a kind without a slot is not hashed. */
     uint64_t hk[HASHED];
+    if (m->split && m->hashed == 6 && !m->class_bits && !m->period && m->runs == BASE_RUNS) {
+        start_split_byte(m);
+        return;
+    }
     m->c0 = 1;
     m->bitpos = 0;
     m->node = 1;
@@ -329,6 +388,14 @@ static inline void end_byte(model *m, uint8_t b, int fast) {
     m->hist[(size_t)m->n & m->hmask] = b;
     m->n += 1;
     m->c8 = (m->c8 << 8) | b;
+    /* The split profile cannot use max-only contexts or keyed
+     * arbiters. Keep the word, optional class history, line state
+     * and recall exactly as in the ordinary path. */
+    if (m->split) {
+        m->word = is_word_byte(b) ? mix64(m->word ^ ((uint64_t)b + 1)) + b : 0;
+        if (m->class_bits) m->classes = (m->classes << 3) | byte_class(b);
+        goto line_state;
+    }
     /* the order-2 context before this byte, and what followed it */
     m->followed[(m->c8 >> 8) & 0xFFFF] = (uint16_t)(m->followed[(m->c8 >> 8) & 0xFFFF] << 8 | b);
     m->followed1[(m->c8 >> 8) & 0xFF] = (uint16_t)(m->followed1[(m->c8 >> 8) & 0xFF] << 8 | b);
@@ -369,6 +436,7 @@ static inline void end_byte(model *m, uint8_t b, int fast) {
             m->nest_tag = m->nest_tag != 0 ? m->nest_tag : 0xFFFFFFFF; /* the name is complete */
         }
     }
+line_state:
     if (fast) {
         /* neither the field nor the record context: no line to track */
         goto recall;
