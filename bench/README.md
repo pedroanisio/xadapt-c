@@ -136,3 +136,63 @@ decode CPU speed, and 60% lower peak encode and decode RSS against
 the original profile. No aggregate metric may regress against the merged
 split baseline. The command exits nonzero on failure. This separate
 local gate does not replace the general corpus or reference-host CI.
+
+### Phase 5: reference-host confirmation
+
+The absolute floors in `tools/ratio_floor.json` were locked on an
+AMD Ryzen 5 5600X. Run the following on that same reference machine,
+not on a shared hosted runner. Use the committed corpus manifest and
+the exact matching 30 RECORD inputs. For the general corpus, the
+reference job requires a registered self-hosted Linux x64 runner with
+label `reference` and repository variable `REFERENCE_RUNNER=true`;
+it intentionally skips pull requests. Run the CI workflow manually
+on the candidate branch, or on the approved revision, with the runner
+online. If the mixed corpus has not been provisioned, fetch it with
+`make corpus` before checking its floors.
+
+To check the RECORD regression on the reference machine independently
+of the general-corpus CI, build the candidate and the three pinned
+baselines with the same compiler and flags, run all comparisons serially
+on one available logical CPU, and retain each CSV. For example, from
+a clean candidate checkout on the reference machine:
+
+```sh
+set -eu
+root=$(pwd)
+# Set RECORDS to the directory containing the manifest-matching inputs.
+: "${RECORDS:?set RECORDS to the pinned RECORD corpus directory}"
+CPU=${CPU:-3}
+work=$(mktemp -d)
+for entry in \
+  prephase4:09e3591aec3c11964a293723c0e6c8c3b35b8311 \
+  original:7798c314d02ba483f2d259d146f37176a0d4a436 \
+  phase4:3e81f17f414f2353bcac24f496da6c17bcd9297a
+do
+  name=${entry%%:*}
+  revision=${entry#*:}
+  git worktree add --detach "$work/$name" "$revision"
+  make -C "$work/$name/adpat/c" all
+done
+make -C adpat/c all
+for name in prephase4 phase4 original; do
+  profile=split
+  repeats=7
+  if [ "$name" = original ]; then profile=default; repeats=3; fi
+  taskset -c "$CPU" python3 bench/record_bench.py \
+    --baseline "$work/$name/adpat/c/build/cadapt" \
+    --candidate "$root/adpat/c/build/cadapt" --baseline-profile "$profile" \
+    --records-dir "$RECORDS" --repeats "$repeats" --out "record-vs-$name.csv"
+done
+python3 bench/record_gate.py --against-main record-vs-prephase4.csv \
+  --against-original record-vs-original.csv
+python3 bench/record_gate.py --against-main record-vs-phase4.csv \
+  --against-original record-vs-original.csv
+make gate
+make corpus
+make corpus-floor
+# Preserve the CSVs and gate logs before removing the temporary worktrees.
+```
+
+Do not label results as reference-host measurements unless the host CPU,
+revision, compiler and commands are independently verified. A skipped
+reference job is not a passing reference benchmark.

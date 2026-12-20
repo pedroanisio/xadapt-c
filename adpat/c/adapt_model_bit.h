@@ -464,7 +464,7 @@ static inline ADAPT_ALWAYS_INLINE void update_impl(model *m, uint32_t bit, const
         claim_chain(m);
         m->node = 1;
         slots_refresh(m);
-        if (!fast && m->coding_known) {
+        if (!fast && !m->split && m->coding_known) {
             /* the next byte's lines, planned now and issued over bits 5 and 6 */
             prefetch_byte(m, (uint8_t)m->coding, fast, 0);
         }
@@ -475,10 +475,10 @@ static inline ADAPT_ALWAYS_INLINE void update_impl(model *m, uint32_t bit, const
         start_byte(m, fast);
         return;
     }
-    if (!fast && (!m->split || m->coding_known)) {
-        /* Split decoding concentrates on compact, mostly hot token
-         * streams. Computing both speculative hash sets costs more
-         * than it saves there. Known-byte encoding keeps its plans.
+    if (!fast && !m->split) {
+        /* Compact split token streams use their actual claims without
+         * speculative nibble/byte plans; other profiles retain the
+         * original prefetch strategy.
          * Ahead of the claims at each boundary — every one a random line
          * of the table — the lines are brought in early. When the byte is
          * known, the twenty exact lines of the second nibble go out over
